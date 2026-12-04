@@ -3,19 +3,20 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 
-#include "models.h"
+#include "viewmodels.hpp"
 
 int main(int argc, char *argv[])
 {
-    QGuiApplication app(argc, argv);
+    initTModeler();
 
+    QGuiApplication app(argc, argv);
     app.setWindowIcon(QIcon(":/ngoma.png"));
     QQuickStyle::setStyle("Basic");
 
-    initTModeler();
+    // ViewModel d'exemple, utilisable en QML : import models 1.0
+    qmlRegisterType<NoteViewModel>("models", 1, 0, "NoteViewModel");
 
     QQmlApplicationEngine engine;
-
     QObject::connect(
         &engine,
         &QQmlApplicationEngine::objectCreationFailed,

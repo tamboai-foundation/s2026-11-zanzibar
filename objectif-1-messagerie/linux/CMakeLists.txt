@@ -37,6 +37,7 @@ qt_add_qml_module(appNGoma
     SOURCES
         src/models.h
         src/models.cpp
+        src/viewmodels.hpp
 )
 
 # TModeler C++ via FetchContent (même schéma que cpp/tests/qtcreator)
