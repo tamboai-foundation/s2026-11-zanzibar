@@ -5,6 +5,8 @@
 #include <string>
 
 TM_MANAGER(Note)
+TM_MANAGER(Conversation)
+TM_MANAGER(Message)
 
 void initTModeler()
 {
