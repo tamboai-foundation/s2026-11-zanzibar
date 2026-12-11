@@ -1,8 +1,8 @@
 pragma Singleton
 import QtQuick
+import models 1.0
 
-// Mock du pont UI <-> TModeler (compte + messagerie).
-// Remplacer par un pont adossé à TModeler en gardant les mêmes propriétés et fonctions.
+// Pont UI <-> SQLite pour le lot Conversations & Messages (Module 2)
 QtObject {
     id: bridge
 
@@ -19,78 +19,79 @@ QtObject {
     }
     function logout() { user = null }
 
-    // --- Messagerie ---
+    // --- Messagerie persistée dans SQLite ---
     readonly property int me: 1
-    property int nextId: 100
-    property var conversations: [
-        { id: 1, title: "Awa Traoré", unread: 2, pinned: true, muted: false, archived: false },
-        { id: 2, title: "Équipe NGoma", unread: 0, pinned: false, muted: false, archived: false },
-        { id: 3, title: "Kofi Mensah", unread: 1, pinned: false, muted: false, archived: false },
-        { id: 4, title: "Fatou Diop", unread: 0, pinned: false, muted: true, archived: false }
-    ]
-    property var messages: {
-        var now = Date.now()
-        return [
-            { id: 1, conversationId: 1, authorId: 2, text: "Salut ! Tu as vu le nouveau projet ?", time: now - 3600000, reactions: {} },
-            { id: 2, conversationId: 1, authorId: 2, text: "On commence demain matin.", time: now - 3500000, reactions: {} },
-            { id: 3, conversationId: 2, authorId: 3, text: "Bienvenue dans l'équipe NGoma.", time: now - 86400000, reactions: {} },
-            { id: 4, conversationId: 2, authorId: 1, text: "Merci, content d'être là !", time: now - 86000000, reactions: {} },
-            { id: 5, conversationId: 3, authorId: 4, text: "Tu peux m'envoyer le rapport ?", time: now - 7200000, reactions: {} },
-            { id: 6, conversationId: 4, authorId: 5, text: "Bonne journée à tous.", time: now - 172800000, reactions: {} }
-        ]
+    property MessagingBridge db: MessagingBridge {}
+    property var conversations: []
+    property var messages: []
+
+    Component.onCompleted: reload()
+
+    function reload() {
+        conversations = db.loadConversations()
+        messages = db.loadMessages()
     }
 
     function messagesOf(conversationId) {
         return messages.filter(function (m) { return m.conversationId === conversationId })
     }
+
     function lastMessage(conversationId) {
         var list = messagesOf(conversationId).filter(function (m) { return !m.deleted })
         return list.length ? list[list.length - 1] : null
     }
 
-    function _patchMessage(id, f) {
-        messages = messages.map(function (m) { return m.id === id ? f(m) : m })
-    }
-    function _patchConv(id, f) {
-        conversations = conversations.map(function (c) { return c.id === id ? f(c) : c })
-    }
     function _add(conversationId, authorId, text, replyToId) {
-        messages = messages.concat([{
-            id: nextId++, conversationId: conversationId, authorId: authorId,
-            text: text, time: Date.now(), replyToId: replyToId || 0, reactions: {}
-        }])
+        db.addMessage(conversationId, authorId, text, replyToId || 0)
+        messages = db.loadMessages()
     }
 
     property var _pendingReplies: []
+
     function send(conversationId, text, replyToId) {
         _add(conversationId, me, text, replyToId)
         _pendingReplies = _pendingReplies.concat([conversationId])
         peerTimer.restart()
     }
+
     function edit(id, text) {
-        _patchMessage(id, function (m) { var n = Object.assign({}, m); n.text = text; n.edited = true; return n })
+        db.editMessage(id, text)
+        messages = db.loadMessages()
     }
+
     function remove(id) {
-        _patchMessage(id, function (m) { var n = Object.assign({}, m); n.text = ""; n.deleted = true; return n })
+        db.removeMessage(id)
+        messages = db.loadMessages()
     }
+
     function react(id, emoji) {
-        _patchMessage(id, function (m) {
-            var n = Object.assign({}, m)
-            n.reactions = Object.assign({}, m.reactions)
-            n.reactions[emoji] = (n.reactions[emoji] || 0) + 1
-            return n
-        })
+        db.reactMessage(id, emoji)
+        messages = db.loadMessages()
     }
+
     function markRead(id) {
-        _patchConv(id, function (c) { return Object.assign({}, c, { unread: 0 }) })
+        db.markRead(id)
+        conversations = db.loadConversations()
     }
-    function setPinned(id, v) { _patchConv(id, function (c) { return Object.assign({}, c, { pinned: v }) }) }
-    function setMuted(id, v) { _patchConv(id, function (c) { return Object.assign({}, c, { muted: v }) }) }
-    function setArchived(id, v) { _patchConv(id, function (c) { return Object.assign({}, c, { archived: v }) }) }
+
+    function setPinned(id, v) {
+        db.setConvFlag(id, "pinned", v)
+        conversations = db.loadConversations()
+    }
+
+    function setMuted(id, v) {
+        db.setConvFlag(id, "muted", v)
+        conversations = db.loadConversations()
+    }
+
+    function setArchived(id, v) {
+        db.setConvFlag(id, "archived", v)
+        conversations = db.loadConversations()
+    }
+
     function createConversation(title) {
-        var id = 1
-        conversations.forEach(function (c) { id = Math.max(id, c.id + 1) })
-        conversations = conversations.concat([{ id: id, title: title, unread: 0, pinned: false, muted: false, archived: false }])
+        var id = db.createConversation(title)
+        conversations = db.loadConversations()
         return id
     }
 
@@ -105,7 +106,6 @@ QtObject {
             { id: 6, name: "Aïcha Bello", bio: "Passionnée de musique et de code.", joinedAt: now - 2 * 86400000 }
         ]
     }
-    // Tous les utilisateurs (moi en premier), filtrés par la recherche (nom ou description)
     function users(query) {
         var all = (user ? [user] : []).concat(others)
         var q = (query || "").toLowerCase()
@@ -133,7 +133,6 @@ QtObject {
     function deleteAccount() { logout() }
 
     // --- Publications vidéo (M1 SI, module 3) ---
-    // mediaPath (photo ou vidéo) est facultatif : vide, la légende seule est affichée sur une carte colorée.
     property var posts: {
         var now = Date.now()
         return [
@@ -170,7 +169,6 @@ QtObject {
     function _toggle(list, id) {
         return list.indexOf(id) >= 0 ? list.filter(function (x) { return x !== id }) : list.concat([id])
     }
-    // Aime ou n'aime plus (bascule) pour l'utilisateur connecté
     function toggleLike(id) { _patchPost(id, function (p) { return Object.assign({}, p, { likes: _toggle(p.likes, me) }) }) }
 
     function commentsOf(postId) {
@@ -188,7 +186,6 @@ QtObject {
     function removeComment(id) { _patchComment(id, function (c) { return Object.assign({}, c, { text: "", deleted: true }) }) }
     function toggleCommentLike(id) { _patchComment(id, function (c) { return Object.assign({}, c, { likes: _toggle(c.likes, me) }) }) }
 
-    // Réponse simulée d'un interlocuteur
     property Timer peerTimer: Timer {
         interval: 1500
         onTriggered: {
@@ -196,8 +193,9 @@ QtObject {
             bridge._pendingReplies = []
             ids.forEach(function (cid) {
                 bridge._add(cid, 2, "Bien reçu 👍", 0)
-                bridge._patchConv(cid, function (c) { return Object.assign({}, c, { unread: c.unread + 1 }) })
+                bridge.db.incrementUnread(cid)
             })
+            bridge.conversations = bridge.db.loadConversations()
         }
     }
 }
