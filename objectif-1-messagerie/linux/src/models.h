@@ -4,19 +4,35 @@
 #include <QObject>
 #include <model/TModel.hpp>
 
+// Modèle de démonstration conservé pour compatibilité.
 class Note : public TModel<Note> {
     TM_SCHEMA(Note, "ngoma.models", TF(title), TF(content))
-
     TextField title;
     TextField content;
 };
 
 // Module 2 : Conversation
+// Informations communes à toute la conversation.
 class Conversation : public TModel<Conversation> {
     TM_SCHEMA(Conversation, "ngoma.models",
-              TF(title), TF(unread), TF(pinned), TF(muted), TF(archived))
-
+              TF(title), TF(createdAt), TF(updatedAt))
     TextField title;
+    TimeField createdAt;
+    TimeField updatedAt;
+};
+
+// Module 2 : Participants d'une conversation.
+// Cette entité matérialise la relation N-N entre User et Conversation.
+// Les préférences et états sont propres à chaque participant.
+class ConversationMember : public TModel<ConversationMember> {
+    TM_SCHEMA(ConversationMember, "ngoma.models",
+              TF(conversationId), TF(userId), TF(joinedAt),
+              TF(lastReadAt), TF(unread), TF(pinned),
+              TF(muted), TF(archived))
+    IntField conversationId;
+    IntField userId;
+    TimeField joinedAt;
+    TimeField lastReadAt;
     IntField unread;
     BoolField pinned;
     BoolField muted;
@@ -28,66 +44,44 @@ class Message : public TModel<Message> {
     TM_SCHEMA(Message, "ngoma.models",
               TF(conversationId), TF(authorId), TF(text), TF(time),
               TF(edited), TF(deleted), TF(replyToId), TF(reactions))
-
     IntField conversationId;
     IntField authorId;
     TextField text;
-    FloatField time;
+    TimeField time;
     BoolField edited;
     BoolField deleted;
     IntField replyToId;
     TextField reactions;
 };
 
-// ============================================================
-// Module 1 : UTILISATEURS ET PROFILS
-// ============================================================
-
-// User : le compte d'une personne inscrite sur NGoma.
-//
-// Les autres modèles y font référence par son identifiant, comme le
-// fait déjà Message avec authorId. Il contient seulement ce qui sert
-// à se connecter ; ce qui est affiché sur la page de profil est
-// dans Profile.
+// Module 1 : Compte utilisateur
 class User : public TModel<User> {
-    // "ngoma.models" est le même groupe que dans initTModeler()
-    // (models.cpp). Chaque champ de la liste TF(...) est déclaré
-    // juste en dessous.
     TM_SCHEMA(User, "ngoma.models",
               TF(name), TF(email), TF(phone), TF(passwordHash),
               TF(createdAt), TF(active))
-
-    TextField name;          // nom du membre
-    TextField email;         // identifiant de connexion, unique (contrôlé à l'inscription)
-    TextField phone;         // second identifiant de connexion, unique
-    TextField passwordHash;  // empreinte du mot de passe, jamais le mot de passe en clair
-    FloatField createdAt;    // date d'inscription, même convention que Message.time
-    BoolField active;        // false = compte désactivé (suppression logique,
-    // comme Message.deleted)
+    TextField name;
+    TextField email;
+    TextField phone;
+    TextField passwordHash;
+    TimeField createdAt;
+    BoolField active;
 };
 
-// Profile : les informations affichées sur la page de profil.
-//
-// Séparé de User pour distinguer le COMPTE (connexion) de la PERSONNE
-// (ce qu'on montre aux autres). Relation un-à-un : un User a un seul
-// Profile. Comme dans le module Messagerie, la relation passe par un
-// identifiant entier (userId).
+// Module 1 : Profil public associé à un utilisateur.
 class Profile : public TModel<Profile> {
     TM_SCHEMA(Profile, "ngoma.models",
               TF(userId), TF(displayName), TF(bio), TF(avatar),
               TF(location), TF(visibility), TF(updatedAt))
-
-    IntField userId;         // identifiant du User propriétaire
-    TextField displayName;   // nom affiché sur la plateforme
-    TextField bio;           // courte présentation
-    TextField avatar;        // chemin de la photo de profil
-    TextField location;      // localisation
-    TextField visibility;    // "public" ou "private"
-    FloatField updatedAt;    // date de dernière modification
+    IntField userId;
+    TextField displayName;
+    TextField bio;
+    TextField avatar;
+    TextField location;
+    TextField visibility;
+    TimeField updatedAt;
 };
 
-// Incrémenté à 3 pour recréer les tables proprement
-constexpr int NGOMA_DB_VERSION = 4;
+constexpr int NGOMA_DB_VERSION = 5;
 
 void initTModeler();
 

@@ -1,3 +1,8 @@
 build/
 .vscode/
 CMakeLists.txt.user
+
+# Bases de données locales NGoma
+*.db
+*.sqlite
+*.sqlite3

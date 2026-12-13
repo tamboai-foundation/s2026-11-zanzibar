@@ -8,11 +8,16 @@
 
 int main(int argc, char *argv[])
 {
-    initTModeler();
-
     QGuiApplication app(argc, argv);
+
+    app.setOrganizationName("TAMBOai");
+    app.setApplicationName("NGoma");
+
     app.setWindowIcon(QIcon(":/ngoma.png"));
     QQuickStyle::setStyle("Basic");
+
+    // Initialisation de la base de données
+    initTModeler();
 
     qmlRegisterType<NoteViewModel>("models", 1, 0, "NoteViewModel");
     qmlRegisterType<ConversationViewModel>("models", 1, 0, "ConversationViewModel");
@@ -22,6 +27,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<ProfileViewModel>("models", 1, 0, "ProfileViewModel");
 
     QQmlApplicationEngine engine;
+
     QObject::connect(
         &engine,
         &QQmlApplicationEngine::objectCreationFailed,
@@ -33,4 +39,3 @@ int main(int argc, char *argv[])
 
     return app.exec();
 }
-

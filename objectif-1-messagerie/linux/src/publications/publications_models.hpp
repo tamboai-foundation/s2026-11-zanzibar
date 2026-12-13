@@ -8,47 +8,43 @@ class Post : public TModel<Post> {
     TM_SCHEMA(Post, "ngoma.models",
               TF(authorId), TF(caption), TF(mediaPath),
               TF(time), TF(edited))
-
     IntField authorId;
     TextField caption;
     TextField mediaPath;
-    FloatField time;
+    TimeField time;
     BoolField edited;
 };
 
-// Commentaire ou réponse
+// Commentaire, avec possibilité de réponse à un autre commentaire.
 class Comment : public TModel<Comment> {
     TM_SCHEMA(Comment, "ngoma.models",
               TF(postId), TF(authorId), TF(parentId),
               TF(text), TF(time), TF(edited), TF(deleted))
-
     IntField postId;
     IntField authorId;
     IntField parentId;
     TextField text;
-    FloatField time;
+    TimeField time;
     BoolField edited;
     BoolField deleted;
 };
 
-// J'aime d'une publication
+// Réaction à une publication.
 class PostLike : public TModel<PostLike> {
     TM_SCHEMA(PostLike, "ngoma.models",
               TF(postId), TF(userId), TF(time))
-
     IntField postId;
     IntField userId;
-    FloatField time;
+    TimeField time;
 };
 
-// J'aime d'un commentaire
+// Réaction à un commentaire.
 class CommentLike : public TModel<CommentLike> {
     TM_SCHEMA(CommentLike, "ngoma.models",
               TF(commentId), TF(userId), TF(time))
-
     IntField commentId;
     IntField userId;
-    FloatField time;
+    TimeField time;
 };
 
 #endif // PUBLICATIONS_MODELS_HPP
