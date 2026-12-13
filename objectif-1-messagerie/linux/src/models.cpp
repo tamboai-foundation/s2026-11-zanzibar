@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QStandardPaths>
+#include <QDebug>
 #include <string>
 
 TM_MANAGER(Note)
@@ -19,7 +20,9 @@ void initTModeler()
             QStandardPaths::AppDataLocation
         ) + "/db";
 
-    QDir().mkpath(dir);
+    if (!QDir().mkpath(dir)) {
+        qFatal("Impossible de créer le dossier de la base NGoma.");
+    }
 
     TModeler::start()
         .dbReady([]() {

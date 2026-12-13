@@ -4,15 +4,42 @@
 #include <QObject>
 #include <model/TModel.hpp>
 
-// Modèle de démonstration conservé pour compatibilité.
+// Modèle historique conservé pour compatibilité.
 class Note : public TModel<Note> {
     TM_SCHEMA(Note, "ngoma.models", TF(title), TF(content))
     TextField title;
     TextField content;
 };
 
-// Module 2 : Conversation
-// Informations communes à toute la conversation.
+// MODULE 1 : UTILISATEURS
+
+class User : public TModel<User> {
+    TM_SCHEMA(User, "ngoma.models",
+              TF(name), TF(email), TF(phone), TF(passwordHash),
+              TF(createdAt), TF(active))
+    TextField name;
+    TextField email;
+    TextField phone;
+    TextField passwordHash;
+    TimeField createdAt;
+    BoolField active;
+};
+
+class Profile : public TModel<Profile> {
+    TM_SCHEMA(Profile, "ngoma.models",
+              TF(userId), TF(displayName), TF(bio), TF(avatar),
+              TF(location), TF(visibility), TF(updatedAt))
+    IntField userId;
+    TextField displayName;
+    TextField bio;
+    TextField avatar;
+    TextField location;
+    TextField visibility;
+    TimeField updatedAt;
+};
+
+// MODULE 2 : CONVERSATIONS ET MESSAGES
+
 class Conversation : public TModel<Conversation> {
     TM_SCHEMA(Conversation, "ngoma.models",
               TF(title), TF(createdAt), TF(updatedAt))
@@ -21,9 +48,6 @@ class Conversation : public TModel<Conversation> {
     TimeField updatedAt;
 };
 
-// Module 2 : Participants d'une conversation.
-// Cette entité matérialise la relation N-N entre User et Conversation.
-// Les préférences et états sont propres à chaque participant.
 class ConversationMember : public TModel<ConversationMember> {
     TM_SCHEMA(ConversationMember, "ngoma.models",
               TF(conversationId), TF(userId), TF(joinedAt),
@@ -39,7 +63,6 @@ class ConversationMember : public TModel<ConversationMember> {
     BoolField archived;
 };
 
-// Module 2 : Message
 class Message : public TModel<Message> {
     TM_SCHEMA(Message, "ngoma.models",
               TF(conversationId), TF(authorId), TF(text), TF(time),
@@ -54,35 +77,50 @@ class Message : public TModel<Message> {
     TextField reactions;
 };
 
-// Module 1 : Compte utilisateur
-class User : public TModel<User> {
-    TM_SCHEMA(User, "ngoma.models",
-              TF(name), TF(email), TF(phone), TF(passwordHash),
-              TF(createdAt), TF(active))
-    TextField name;
-    TextField email;
-    TextField phone;
-    TextField passwordHash;
-    TimeField createdAt;
-    BoolField active;
+// MODULE 3 : PUBLICATIONS ET INTERACTIONS
+
+class Post : public TModel<Post> {
+    TM_SCHEMA(Post, "ngoma.models",
+              TF(authorId), TF(caption), TF(mediaPath),
+              TF(time), TF(edited))
+    IntField authorId;
+    TextField caption;
+    TextField mediaPath;
+    TimeField time;
+    BoolField edited;
 };
 
-// Module 1 : Profil public associé à un utilisateur.
-class Profile : public TModel<Profile> {
-    TM_SCHEMA(Profile, "ngoma.models",
-              TF(userId), TF(displayName), TF(bio), TF(avatar),
-              TF(location), TF(visibility), TF(updatedAt))
+class Comment : public TModel<Comment> {
+    TM_SCHEMA(Comment, "ngoma.models",
+              TF(postId), TF(authorId), TF(parentId),
+              TF(text), TF(time), TF(edited), TF(deleted))
+    IntField postId;
+    IntField authorId;
+    IntField parentId;
+    TextField text;
+    TimeField time;
+    BoolField edited;
+    BoolField deleted;
+};
+
+class PostLike : public TModel<PostLike> {
+    TM_SCHEMA(PostLike, "ngoma.models",
+              TF(postId), TF(userId), TF(time))
+    IntField postId;
     IntField userId;
-    TextField displayName;
-    TextField bio;
-    TextField avatar;
-    TextField location;
-    TextField visibility;
-    TimeField updatedAt;
+    TimeField time;
+};
+
+class CommentLike : public TModel<CommentLike> {
+    TM_SCHEMA(CommentLike, "ngoma.models",
+              TF(commentId), TF(userId), TF(time))
+    IntField commentId;
+    IntField userId;
+    TimeField time;
 };
 
 constexpr int NGOMA_DB_VERSION = 5;
 
 void initTModeler();
 
-#endif // MODELS_H
+#endif
