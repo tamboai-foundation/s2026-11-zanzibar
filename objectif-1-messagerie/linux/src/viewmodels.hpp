@@ -36,4 +36,23 @@ class MessageViewModel : public TViewModel<Message> {
     TM_QML_VM(Message, MessageItem)
 };
 
+// ---- Module Utilisateurs et Profils ----
+class UserItem : public TItem<User> {
+    Q_OBJECT
+    TM_QML_ITEM
+};
+class UserViewModel : public TViewModel<User> {
+    Q_OBJECT
+    TM_QML_VM(User, UserItem)
+};
+
+class ProfileItem : public TItem<Profile> {
+    Q_OBJECT
+    TM_QML_ITEM
+};
+class ProfileViewModel : public TViewModel<Profile> {
+    Q_OBJECT
+    TM_QML_VM(Profile, ProfileItem)
+};
+
 #endif // VIEWMODELS_H

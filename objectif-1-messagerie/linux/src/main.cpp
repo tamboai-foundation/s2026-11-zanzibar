@@ -18,6 +18,8 @@ int main(int argc, char *argv[])
     qmlRegisterType<ConversationViewModel>("models", 1, 0, "ConversationViewModel");
     qmlRegisterType<MessageViewModel>("models", 1, 0, "MessageViewModel");
     qmlRegisterType<MessagingBridge>("models", 1, 0, "MessagingBridge");
+    qmlRegisterType<UserViewModel>("models", 1, 0, "UserViewModel");
+    qmlRegisterType<ProfileViewModel>("models", 1, 0, "ProfileViewModel");
 
     QQmlApplicationEngine engine;
     QObject::connect(
