@@ -4,6 +4,7 @@
 #include <QQuickStyle>
 
 #include "viewmodels.hpp"
+#include "MessagingBridge.hpp"
 
 int main(int argc, char *argv[])
 {
@@ -13,8 +14,12 @@ int main(int argc, char *argv[])
     app.setWindowIcon(QIcon(":/ngoma.png"));
     QQuickStyle::setStyle("Basic");
 
-    // ViewModel d'exemple, utilisable en QML : import models 1.0
     qmlRegisterType<NoteViewModel>("models", 1, 0, "NoteViewModel");
+    qmlRegisterType<ConversationViewModel>("models", 1, 0, "ConversationViewModel");
+    qmlRegisterType<MessageViewModel>("models", 1, 0, "MessageViewModel");
+    qmlRegisterType<MessagingBridge>("models", 1, 0, "MessagingBridge");
+    qmlRegisterType<UserViewModel>("models", 1, 0, "UserViewModel");
+    qmlRegisterType<ProfileViewModel>("models", 1, 0, "ProfileViewModel");
 
     QQmlApplicationEngine engine;
     QObject::connect(
@@ -28,3 +33,4 @@ int main(int argc, char *argv[])
 
     return app.exec();
 }
+

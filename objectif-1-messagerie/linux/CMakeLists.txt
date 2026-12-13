@@ -5,7 +5,7 @@ project(NGoma VERSION 0.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Quick QuickControls2)
+find_package(Qt6 REQUIRED COMPONENTS Core Quick QuickControls2 Sql)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -40,6 +40,7 @@ qt_add_qml_module(appNGoma
         src/viewmodels.hpp
         src/publications/publications_models.hpp
         src/publications/publications_models.cpp
+        src/MessagingBridge.hpp
 )
 
 # TModeler C++ via FetchContent (même schéma que cpp/tests/qtcreator)
@@ -74,6 +75,7 @@ set_target_properties(appNGoma PROPERTIES
 target_link_libraries(appNGoma
     PRIVATE Qt6::Quick
     PRIVATE Qt6::QuickControls2
+    PRIVATE Qt6::Sql
     PRIVATE TModeler
     PRIVATE TModelerQtAdapter
     PUBLIC nlohmann_json::nlohmann_json
