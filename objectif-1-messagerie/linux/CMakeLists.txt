@@ -38,6 +38,8 @@ qt_add_qml_module(appNGoma
         src/models.h
         src/models.cpp
         src/viewmodels.hpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
         src/MessagingBridge.hpp
 )
 
