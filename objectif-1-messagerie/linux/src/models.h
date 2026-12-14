@@ -4,17 +4,38 @@
 #include <QObject>
 #include <model/TModel.hpp>
 
+// Schema local : conserve le package pour les références ModelField.
+#define NGOMA_SCHEMA(CLASSNAME, PACKAGE, ...) \
+private: \
+    Tclass _class = TMClass; \
+public: \
+    static Tms<CLASSNAME> tms; \
+    Tclass& clazz() override { \
+        return _class.super(TModelSuper).package(PACKAGE).fields(__VA_ARGS__); \
+    } \
+    Tclass* clazz3() override { \
+        _class3 = new Tclass(*this, nullptr); \
+        _class3->package(PACKAGE).fields({}); \
+        return _class3; \
+    }
+
 // Modèle historique conservé pour compatibilité.
 class Note : public TModel<Note> {
-    TM_SCHEMA(Note, "ngoma.models", TF(title), TF(content))
+    NGOMA_SCHEMA(Note, "ngoma.models", TF(title), TF(content))
     TextField title;
     TextField content;
 };
 
-// MODULE 1 : UTILISATEURS
+// Déclarations anticipées pour les relations autoréférentielles.
+class Message;
+class Comment;
+
+// ============================================================
+// MODULE 1 : UTILISATEURS ET PROFILS
+// ============================================================
 
 class User : public TModel<User> {
-    TM_SCHEMA(User, "ngoma.models",
+    NGOMA_SCHEMA(User, "ngoma.models",
               TF(name), TF(email), TF(phone), TF(passwordHash),
               TF(createdAt), TF(active))
     TextField name;
@@ -26,10 +47,10 @@ class User : public TModel<User> {
 };
 
 class Profile : public TModel<Profile> {
-    TM_SCHEMA(Profile, "ngoma.models",
-              TF(userId), TF(displayName), TF(bio), TF(avatar),
+    NGOMA_SCHEMA(Profile, "ngoma.models",
+              TF(user), TF(displayName), TF(bio), TF(avatar),
               TF(location), TF(visibility), TF(updatedAt))
-    IntField userId;
+    ModelField<User> user;
     TextField displayName;
     TextField bio;
     TextField avatar;
@@ -38,10 +59,12 @@ class Profile : public TModel<Profile> {
     TimeField updatedAt;
 };
 
+// ============================================================
 // MODULE 2 : CONVERSATIONS ET MESSAGES
+// ============================================================
 
 class Conversation : public TModel<Conversation> {
-    TM_SCHEMA(Conversation, "ngoma.models",
+    NGOMA_SCHEMA(Conversation, "ngoma.models",
               TF(title), TF(createdAt), TF(updatedAt))
     TextField title;
     TimeField createdAt;
@@ -49,12 +72,12 @@ class Conversation : public TModel<Conversation> {
 };
 
 class ConversationMember : public TModel<ConversationMember> {
-    TM_SCHEMA(ConversationMember, "ngoma.models",
-              TF(conversationId), TF(userId), TF(joinedAt),
+    NGOMA_SCHEMA(ConversationMember, "ngoma.models",
+              TF(conversation), TF(user), TF(joinedAt),
               TF(lastReadAt), TF(unread), TF(pinned),
               TF(muted), TF(archived))
-    IntField conversationId;
-    IntField userId;
+    ModelField<Conversation> conversation;
+    ModelField<User> user;
     TimeField joinedAt;
     TimeField lastReadAt;
     IntField unread;
@@ -64,26 +87,27 @@ class ConversationMember : public TModel<ConversationMember> {
 };
 
 class Message : public TModel<Message> {
-    TM_SCHEMA(Message, "ngoma.models",
-              TF(conversationId), TF(authorId), TF(text), TF(time),
-              TF(edited), TF(deleted), TF(replyToId), TF(reactions))
-    IntField conversationId;
-    IntField authorId;
+    NGOMA_SCHEMA(Message, "ngoma.models",
+              TF(conversation), TF(author), TF(text), TF(time),
+              TF(edited), TF(deleted), TF(replyTo))
+    ModelField<Conversation> conversation;
+    ModelField<User> author;
     TextField text;
     TimeField time;
     BoolField edited;
     BoolField deleted;
-    IntField replyToId;
-    TextField reactions;
+    ModelField<Message> replyTo;
 };
 
+// ============================================================
 // MODULE 3 : PUBLICATIONS ET INTERACTIONS
+// ============================================================
 
 class Post : public TModel<Post> {
-    TM_SCHEMA(Post, "ngoma.models",
-              TF(authorId), TF(caption), TF(mediaPath),
+    NGOMA_SCHEMA(Post, "ngoma.models",
+              TF(author), TF(caption), TF(mediaPath),
               TF(time), TF(edited))
-    IntField authorId;
+    ModelField<User> author;
     TextField caption;
     TextField mediaPath;
     TimeField time;
@@ -91,12 +115,12 @@ class Post : public TModel<Post> {
 };
 
 class Comment : public TModel<Comment> {
-    TM_SCHEMA(Comment, "ngoma.models",
-              TF(postId), TF(authorId), TF(parentId),
+    NGOMA_SCHEMA(Comment, "ngoma.models",
+              TF(post), TF(author), TF(parent),
               TF(text), TF(time), TF(edited), TF(deleted))
-    IntField postId;
-    IntField authorId;
-    IntField parentId;
+    ModelField<Post> post;
+    ModelField<User> author;
+    ModelField<Comment> parent;
     TextField text;
     TimeField time;
     BoolField edited;
@@ -104,23 +128,33 @@ class Comment : public TModel<Comment> {
 };
 
 class PostLike : public TModel<PostLike> {
-    TM_SCHEMA(PostLike, "ngoma.models",
-              TF(postId), TF(userId), TF(time))
-    IntField postId;
-    IntField userId;
+    NGOMA_SCHEMA(PostLike, "ngoma.models",
+              TF(post), TF(user), TF(time))
+    ModelField<Post> post;
+    ModelField<User> user;
     TimeField time;
 };
 
 class CommentLike : public TModel<CommentLike> {
-    TM_SCHEMA(CommentLike, "ngoma.models",
-              TF(commentId), TF(userId), TF(time))
-    IntField commentId;
-    IntField userId;
+    NGOMA_SCHEMA(CommentLike, "ngoma.models",
+              TF(comment), TF(user), TF(time))
+    ModelField<Comment> comment;
+    ModelField<User> user;
     TimeField time;
 };
 
-constexpr int NGOMA_DB_VERSION = 5;
+class Reaction : public TModel<Reaction> {
+    NGOMA_SCHEMA(Reaction, "ngoma.models",
+              TF(message), TF(author), TF(emoji), TF(time))
+    ModelField<Message> message;
+    ModelField<User> author;
+    TextField emoji;
+    TimeField time;
+};
+
+// Nouvelle version : les anciennes bases sont conservées.
+constexpr int NGOMA_DB_VERSION = 7;
 
 void initTModeler();
 
-#endif
+#endif // MODELS_H

@@ -26,17 +26,21 @@ void initTModeler()
 
     TModeler::start()
         .dbReady([]() {
+            // Module utilisateurs
             (void)User::tms.fieldsKeys();
             (void)Profile::tms.fieldsKeys();
 
+            // Module conversations et messages
             (void)Conversation::tms.fieldsKeys();
             (void)ConversationMember::tms.fieldsKeys();
             (void)Message::tms.fieldsKeys();
 
+            // Module publications et interactions
             (void)Post::tms.fieldsKeys();
             (void)Comment::tms.fieldsKeys();
             (void)PostLike::tms.fieldsKeys();
             (void)CommentLike::tms.fieldsKeys();
+            (void)Reaction::tms.fieldsKeys();
         })
         .init(
             Tdb::Builder()
