@@ -11,6 +11,47 @@ Rectangle {
 
     property bool mineOnly: false
     property int commentsFor: 0
+    property string errorMessage: ""
+
+    function reloadFeed() {
+        var items = PublicationsBridge.feed()
+        if (mineOnly) {
+            items = items.filter(function(post) {
+                return post.authorId === PublicationsBridge.currentUserId
+            })
+        }
+        feed.model = items
+    }
+
+    function timeAgo(value) {
+        var date = Date.parse(value)
+        if (isNaN(date)) return ""
+
+        var seconds = Math.max(0, Math.floor((Date.now() - date) / 1000))
+        if (seconds < 60) return "À l'instant"
+        if (seconds < 3600) return Math.floor(seconds / 60) + " min"
+        if (seconds < 86400) return Math.floor(seconds / 3600) + " h"
+        return Math.floor(seconds / 86400) + " j"
+    }
+
+    function reportMutation() {
+        errorMessage = PublicationsBridge.lastError
+        if (errorMessage !== "") errorTimer.restart()
+    }
+
+    function togglePostLike(postId) {
+        PublicationsBridge.toggleLike(postId)
+        reportMutation()
+    }
+
+    function removePost(postId) {
+        PublicationsBridge.removePost(postId)
+        reportMutation()
+        reloadFeed()
+    }
+
+    Component.onCompleted: reloadFeed()
+    onMineOnlyChanged: reloadFeed()
     readonly property var gradients: [["#F43F5E", "#FB923C"], ["#4F46E5", "#38BDF8"], ["#059669", "#A3E635"], ["#C026D3", "#F472B6"], ["#1E293B", "#64748B"]]
 
     function isImage(path) {
@@ -29,7 +70,7 @@ Rectangle {
         snapMode: ListView.SnapOneItem
         boundsBehavior: Flickable.StopAtBounds
         clip: true
-        model: videos.mineOnly ? MockBridge.userPosts(MockBridge.me) : MockBridge.feed()
+        model: []
 
         delegate: Rectangle {
             id: page
@@ -86,14 +127,14 @@ Rectangle {
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 20
                     spacing: 8
-                    Avatar { name: MockBridge.authorName(page.modelData.authorId); size: 32 }
-                    Label { anchors.verticalCenter: parent.verticalCenter; color: "white"; font.bold: true; text: MockBridge.authorName(page.modelData.authorId) }
+                    Avatar { name: page.modelData.author; size: 32 }
+                    Label { anchors.verticalCenter: parent.verticalCenter; color: "white"; font.bold: true; text: page.modelData.author }
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         color: "white"
                         opacity: 0.7
                         font.pixelSize: 12
-                        text: MockBridge.timeAgo(page.modelData.time) + (page.modelData.edited ? " · modifié" : "")
+                        text: videos.timeAgo(page.modelData.time) + (page.modelData.edited ? " · modifié" : "")
                     }
                 }
             }
@@ -109,10 +150,14 @@ Rectangle {
                     Label {
                         anchors.horizontalCenter: parent.horizontalCenter
                         font.pixelSize: 30
-                        text: page.modelData.likes.indexOf(MockBridge.me) >= 0 ? "❤️" : "🤍"
-                        MouseArea { anchors.fill: parent; onClicked: MockBridge.toggleLike(page.modelData.id) }
+                        text: page.modelData.liked ? "❤️" : "🤍"
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: PublicationsBridge.currentUserId > 0
+                            onClicked: videos.togglePostLike(page.modelData.id)
+                        }
                     }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; color: "white"; font.bold: true; font.pixelSize: 12; text: page.modelData.likes.length }
+                    Label { anchors.horizontalCenter: parent.horizontalCenter; color: "white"; font.bold: true; font.pixelSize: 12; text: page.modelData.likeCount }
                 }
                 Column {
                     spacing: 2
@@ -122,10 +167,11 @@ Rectangle {
                         text: "💬"
                         MouseArea { anchors.fill: parent; onClicked: videos.commentsFor = page.modelData.id }
                     }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; color: "white"; font.bold: true; font.pixelSize: 12; text: MockBridge.commentCount(page.modelData.id) }
+                    Label { anchors.horizontalCenter: parent.horizontalCenter; color: "white"; font.bold: true; font.pixelSize: 12; text: PublicationsBridge.commentCount(page.modelData.id) }
                 }
                 Label {
-                    visible: page.modelData.authorId === MockBridge.me
+                    visible: PublicationsBridge.currentUserId > 0 &&
+                             page.modelData.authorId === PublicationsBridge.currentUserId
                     anchors.horizontalCenter: parent.horizontalCenter
                     color: "white"
                     font.pixelSize: 30
@@ -133,8 +179,16 @@ Rectangle {
                     MouseArea { anchors.fill: parent; onClicked: postMenu.popup() }
                     Menu {
                         id: postMenu
-                        MenuItem { text: "Modifier la légende"; onTriggered: { editDialog.postId = page.modelData.id; editField.text = page.modelData.caption; editDialog.open() } }
-                        MenuItem { text: "Supprimer la vidéo"; onTriggered: MockBridge.removePost(page.modelData.id) }
+                        MenuItem {
+                            text: "Modifier la légende"
+                            onTriggered: {
+                                editDialog.postId = page.modelData.id
+                                editField.text = page.modelData.caption
+                                editDialog.mediaPath = page.modelData.mediaPath
+                                editDialog.open()
+                            }
+                        }
+                        MenuItem { text: "Supprimer la vidéo"; onTriggered: videos.removePost(page.modelData.id) }
                     }
                 }
             }
@@ -172,7 +226,49 @@ Rectangle {
             text: "+ Publier"
             palette.button: Theme.brand
             palette.buttonText: "white"
-            onClicked: { publishCaption.text = ""; publishDialog.mediaPath = ""; publishDialog.open() }
+            onClicked: {
+              publishCaption.text = ""
+              publishDialog.mediaPath = ""
+              publishDialog.open()
+            }
+        }
+    }
+
+    Connections {
+        target: PublicationsBridge
+
+        function onPostsChanged() {
+            videos.reloadFeed()
+        }
+
+        function onCommentsChanged() {
+            if (videos.commentsFor !== 0)
+                panel.reloadComments()
+        }
+
+        function onCurrentUserChanged() {
+            videos.reloadFeed()
+        }
+    }
+
+    Timer {
+        id: errorTimer
+        interval: 4000
+        onTriggered: videos.errorMessage = ""
+    }
+
+    Label {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 65
+        z: 100
+        visible: videos.errorMessage !== ""
+        text: videos.errorMessage
+        color: "white"
+        padding: 12
+        background: Rectangle {
+            color: Theme.negative
+            radius: 8
         }
     }
 
@@ -193,7 +289,19 @@ Rectangle {
 
             property int replyTo: 0
             property int editing: 0
-            readonly property var all: videos.commentsFor !== 0 ? MockBridge.commentsOf(videos.commentsFor) : []
+            property var all: []
+
+            function reloadComments() {
+                all = videos.commentsFor !== 0
+                      ? PublicationsBridge.commentsOf(videos.commentsFor)
+                      : []
+            }
+            function reportMutation() {
+              videos.reportMutation()
+            }
+            onVisibleChanged: {
+                if (visible) reloadComments()
+            }
             function visibleOnes() {
                 return all.filter(function (c) {
                     return !c.deleted || all.some(function (r) { return r.parentId === c.id && !r.deleted })
@@ -204,13 +312,31 @@ Rectangle {
             function submit() {
                 var value = commentField.text.trim()
                 if (value === "") return
-                if (editing) MockBridge.editComment(editing, value)
-                else {
+                var success = false
+
+                if (PublicationsBridge.currentUserId <= 0) return
+
+                if (editing) {
+                    success = PublicationsBridge.editComment(editing, value)
+                } else {
                     var parent = 0
-                    all.forEach(function (c) { if (c.id === replyTo) parent = c.parentId ? c.parentId : c.id })
-                    MockBridge.addComment(videos.commentsFor, value, parent)
+                    all.forEach(function (c) {
+                        if (c.id === replyTo)
+                            parent = c.parentId ? c.parentId : c.id
+                    })
+                    success = PublicationsBridge.addComment(
+                        videos.commentsFor, value, parent
+                    )
                 }
-                commentField.text = ""; replyTo = 0; editing = 0
+
+                videos.reportMutation()
+
+                if (success) {
+                    commentField.text = ""
+                    replyTo = 0
+                    editing = 0
+                    reloadComments()
+                }
             }
 
             MouseArea { anchors.fill: parent }   // les clics dans le panneau ne ferment pas
@@ -221,7 +347,7 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
-                    Label { Layout.fillWidth: true; font.bold: true; text: "Commentaires (" + MockBridge.commentCount(videos.commentsFor) + ")" }
+                    Label { Layout.fillWidth: true; font.bold: true; text: "Commentaires (" + PublicationsBridge.commentCount(videos.commentsFor) + ")" }
                     Button { flat: true; text: "✕"; onClicked: videos.commentsFor = 0 }
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.hairline }
@@ -308,23 +434,41 @@ Rectangle {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 Button { flat: true; text: "Annuler"; onClicked: publishDialog.close() }
+
                 Button {
                     text: "Publier"
-                    enabled: publishDialog.mediaPath !== "" || publishCaption.text.trim() !== ""
+                    enabled: PublicationsBridge.currentUserId > 0 &&
+                     (publishDialog.mediaPath !== "" ||
+                      publishCaption.text.trim() !== "")
                     onClicked: {
-                        MockBridge.publish(publishCaption.text, publishDialog.mediaPath)
+                        if (PublicationsBridge.currentUserId <= 0)
+                            return
+
+                        var success = PublicationsBridge.publishPost(
+                            publishCaption.text,
+                            publishDialog.mediaPath
+                        )
+
+                        videos.reportMutation()
+
+                        if (!success)
+                            return
+
                         publishDialog.close()
+                        publishCaption.text = ""
+                        publishDialog.mediaPath = ""
                         videos.mineOnly = false
+                        videos.reloadFeed()
                         feed.positionViewAtBeginning()
                     }
                 }
             }
         }
     }
-
     Popup {
         id: editDialog
         property int postId: 0
+        property string mediaPath: ""
         anchors.centerIn: parent
         width: 420
         modal: true
@@ -337,7 +481,19 @@ Rectangle {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 Button { flat: true; text: "Annuler"; onClicked: editDialog.close() }
-                Button { text: "Enregistrer"; onClicked: { MockBridge.editPost(editDialog.postId, editField.text); editDialog.close() } }
+                Button {
+                    text: "Enregistrer"
+                    enabled: PublicationsBridge.currentUserId > 0
+                    onClicked: {
+                        var success = PublicationsBridge.editPost(
+                            editDialog.postId,
+                            editField.text,
+                            editDialog.mediaPath
+                        )
+                        videos.reportMutation()
+                        if (success) editDialog.close()
+                    }
+                }
             }
         }
     }

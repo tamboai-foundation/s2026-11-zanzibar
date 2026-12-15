@@ -1,0 +1,2 @@
+# Preserve upstream whitespace and CRLF inside the TModeler compatibility patch.
+third_party/tmodeler-patches/legacy-compat.patch whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol

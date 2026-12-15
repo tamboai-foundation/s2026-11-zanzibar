@@ -1,0 +1,1294 @@
+diff --git a/cpp/include/db/Tdb.h b/cpp/include/db/Tdb.h
+index 5c49f67..ea3d63f 100644
+--- a/cpp/include/db/Tdb.h
++++ b/cpp/include/db/Tdb.h
+@@ -1,83 +1,86 @@
+-#pragma once
+-#include <cassert>
+-#include <map>
+-#include <string>
+-#include <vector>
+-#include <memory>
+-
+-#include "Ttable.h"
+-
+-class TdbDriver {
+-public:
+-    virtual ~TdbDriver() {}
+-
+-    virtual bool open(const std::string& dbName) = 0;
+-    virtual void close() = 0;
+-    virtual bool executeSQL(const std::string& sql) = 0;
+-    virtual int64_t last_insert_rowid() = 0;
+-    virtual std::string executeQuery(const std::string& query) = 0;
+-    virtual std::string executeQuery(const std::string& query, std::vector<std::vector<std::string>> fieldsKeys) = 0;
+-    virtual bool deleteDatabase(const std::string& dbName) = 0;
+-
+-    virtual bool createTable(const std::string& tableScript) = 0;
+-    virtual bool dropTable(const std::string& tableName) = 0;
+-    virtual bool tableExists(const std::string& tableName) = 0;
+-
+-    virtual std::string tableSchema(const std::string& tableName) = 0;
+-};
+-
+-// Classe Tdb de base
+-class Tdb{
+-    std::unique_ptr<TdbDriver> _driver;
+-    std::map<std::string, std::unique_ptr<Ttable>> _tables;
+-public:
+-    std::string _dbDir;
+-    std::string _dbName;
+-    std::string _mediaDir;
+-    std::string _serverHost;
+-
+-    explicit Tdb(std::unique_ptr<TdbDriver> driver)
+-        : _driver(std::move(driver)) {
+-        assert(_driver != nullptr); 
+-    }
+-
+-    // for db
+-    virtual bool open();
+-    // for table
+-    virtual bool tableExists(const std::string& name);
+-    virtual bool createTable(std::unique_ptr<Ttable> table);
+-    virtual bool dropTable(const std::string& name, KeysType keys);
+-    virtual bool tableSaves(const std::string& name);
+-
+-
+-    int64_t last_insert_rowid();
+-    bool executeSQL(const std::string& sql);
+-    std::string executeQuery(const std::string& query);
+-    std::string executeQuery(const std::string& query, std::vector<std::vector<std::string>> fieldsKeys);
+-
+-
+-    void addObserver(std::string modelName, const std::shared_ptr<TModelObserver>& observer);
+-    void removeObserver(std::string modelName, const std::shared_ptr<TModelObserver>& observer);
+-    void notifyChange(std::string modelName, KeysType keys, bool onCreate = false, bool onUpdate = false, bool onDelete = false);
+-
+-
+-    enum class Type { SQLITE, SPATIALITE, MYSQL, POSTGRESQL };
+-
+-    class Builder {
+-    public:
+-        Builder();
+-
+-        Builder& type(Type v);
+-        Builder& accept(const std::string& pkg);
+-        Builder& dbDir(const std::string& v);
+-        Builder& dbName(const std::string& v);
+-        Builder& mediaDir(const std::string& v);
+-        Builder& host(const std::string& v);
+-
+-        std::unique_ptr<Tdb> get();
+-
+-    private:
+-        std::unique_ptr<TdbDriver> _driver;
+-        std::unique_ptr<Tdb> _db;
+-    };
+-};
++#pragma once
++#include <cassert>
++#include <any>
++#include <map>
++#include <string>
++#include <vector>
++#include <memory>
++
++#include "Ttable.h"
++
++class TFilterBuilder;
++
++class TdbDriver {
++public:
++    virtual ~TdbDriver() {}
++
++    virtual bool open(const std::string& dbName) = 0;
++    virtual void close() = 0;
++    virtual bool executeSQL(const std::string& sql) = 0;
++    virtual int64_t last_insert_rowid() = 0;
++    virtual std::string executeQuery(const std::string& query) = 0;
++    virtual std::string executeQuery(const std::string& query, std::any builder) = 0;
++    virtual bool deleteDatabase(const std::string& dbName) = 0;
++
++    virtual bool createTable(const std::string& tableScript) = 0;
++    virtual bool dropTable(const std::string& tableName) = 0;
++    virtual bool tableExists(const std::string& tableName) = 0;
++
++    virtual std::string tableSchema(const std::string& tableName) = 0;
++};
++
++// Classe Tdb de base
++class Tdb{
++    std::unique_ptr<TdbDriver> _driver;
++    std::map<std::string, std::unique_ptr<Ttable>> _tables;
++public:
++    std::string _dbDir;
++    std::string _dbName;
++    std::string _mediaDir;
++    std::string _serverHost;
++
++    explicit Tdb(std::unique_ptr<TdbDriver> driver)
++        : _driver(std::move(driver)) {
++        assert(_driver != nullptr); 
++    }
++
++    // for db
++    virtual bool open();
++    // for table
++    virtual bool tableExists(const std::string& name);
++    virtual bool createTable(std::unique_ptr<Ttable> table);
++    virtual bool dropTable(const std::string& name, KeysType keys);
++    virtual bool tableSaves(const std::string& name);
++
++
++    int64_t last_insert_rowid();
++    bool executeSQL(const std::string& sql);
++    std::string executeQuery(const std::string& query);
++    std::string executeQuery(const std::string& query, std::shared_ptr<TFilterBuilder> builder);
++
++
++    void addObserver(std::string modelName, const std::shared_ptr<TModelObserver>& observer);
++    void removeObserver(std::string modelName, const std::shared_ptr<TModelObserver>& observer);
++    void notifyChange(std::string modelName, KeysType keys, bool onCreate = false, bool onUpdate = false, bool onDelete = false);
++
++
++    enum class Type { SQLITE, SPATIALITE, MYSQL, POSTGRESQL };
++
++    class Builder {
++    public:
++        Builder();
++
++        Builder& type(Type v);
++        Builder& accept(const std::string& pkg);
++        Builder& dbDir(const std::string& v);
++        Builder& dbName(const std::string& v);
++        Builder& mediaDir(const std::string& v);
++        Builder& host(const std::string& v);
++
++        std::unique_ptr<Tdb> get();
++
++    private:
++        std::unique_ptr<TdbDriver> _driver;
++        std::unique_ptr<Tdb> _db;
++    };
++};
+diff --git a/cpp/include/db/Tsqlite.h b/cpp/include/db/Tsqlite.h
+index 97f1a0e..196b27d 100644
+--- a/cpp/include/db/Tsqlite.h
++++ b/cpp/include/db/Tsqlite.h
+@@ -1,28 +1,28 @@
+-#pragma once
+-
+-#include <string>
+-#include "Tdb.h"
+-
+-struct sqlite3;
+-
+-class TsqliteDriver : public TdbDriver {
+-protected:
+-    sqlite3* db;
+-    int lastId;
+-
+-public:
+-    TsqliteDriver();
+-    virtual ~TsqliteDriver();
+-
+-    bool open(const std::string& dbName) override;
+-    void close() override;
+-    bool createTable(const std::string& tableScript) override;
+-    bool dropTable(const std::string& tableName) override;
+-    bool tableExists(const std::string& tableName) override;
+-    bool executeSQL(const std::string& sql) override;
+-    int64_t last_insert_rowid() override;
+-    std::string executeQuery(const std::string& query) override;
+-    std::string executeQuery(const std::string& query, std::vector<std::vector<std::string>> fieldsKeys) override;
+-    bool deleteDatabase(const std::string& dbName) override;
+-    std::string tableSchema(const std::string& tableName) override;
+-};
++#pragma once
++
++#include <string>
++#include "Tdb.h"
++
++struct sqlite3;
++
++class TsqliteDriver : public TdbDriver {
++protected:
++    sqlite3* db;
++    int lastId;
++
++public:
++    TsqliteDriver();
++    virtual ~TsqliteDriver();
++
++    bool open(const std::string& dbName) override;
++    void close() override;
++    bool createTable(const std::string& tableScript) override;
++    bool dropTable(const std::string& tableName) override;
++    bool tableExists(const std::string& tableName) override;
++    bool executeSQL(const std::string& sql) override;
++    int64_t last_insert_rowid() override;
++    std::string executeQuery(const std::string& query) override;
++    std::string executeQuery(const std::string& query, std::any builder) override;
++    bool deleteDatabase(const std::string& dbName) override;
++    std::string tableSchema(const std::string& tableName) override;
++};
+diff --git a/cpp/include/ms/TFilterBuilder.h b/cpp/include/ms/TFilterBuilder.h
+index 67395d7..39a5591 100644
+--- a/cpp/include/ms/TFilterBuilder.h
++++ b/cpp/include/ms/TFilterBuilder.h
+@@ -1,94 +1,96 @@
+-#ifndef TFILTERBUILDER_H
+-#define TFILTERBUILDER_H
+-
+-#include <string>
+-#include <vector>
+-#include <optional>
+-
+-#include "core/Tob.hpp"
+-
+-
+-
+-enum class JoinType {INNER, LEFT, RIGHT, FULL, CROSS};
+-
+-inline std::string strJoin(JoinType type)
+-{
+-    switch (type)
+-    {
+-    case JoinType::INNER:
+-        return "INNER";
+-    case JoinType::LEFT:
+-        return "LEFT";
+-    case JoinType::RIGHT:
+-        return "RIGHT";
+-    case JoinType::FULL:
+-        return "FULL";
+-    case JoinType::CROSS:
+-        return "CROSS";
+-    }
+-    return "INNER";
+-}
+-
+-// --- Structures de clause ---
+-struct SelectClause {
+-    std::vector<std::string> columns;
+-    bool distinct = false;
+-};
+-
+-struct WhereCondition {
+-    std::string column;
+-    std::string op;
+-    std::string value;
+-};
+-
+-struct OrderByClause {
+-    std::vector<std::string> columns;
+-};
+-
+-struct JoinClause {
+-    std::string type;
+-    std::string table;
+-    std::string on;
+-};
+-
+-class TFilterBuilder {
+-public:
+-    TFilterBuilder();
+-
+-    TFilterBuilder& select();
+-    TFilterBuilder& distinct();
+-
+-    TFilterBuilder& select(const SelectClause& clause);
+-    TFilterBuilder& addSelect(const std::string& column);
+-    TFilterBuilder& addSelect(const SelectClause& clause);
+-    TFilterBuilder& from(const std::string& table);
+-    TFilterBuilder& where(const std::vector<WhereCondition>& conditions);
+-    TFilterBuilder& joins(const std::vector<JoinClause>& joinList);
+-    TFilterBuilder& groupBy(const std::vector<std::string>& columns);
+-    TFilterBuilder& having(const std::string& condition);
+-    TFilterBuilder& orderBy(const OrderByClause& clause);
+-    TFilterBuilder& limit(int max);
+-
+-    TFilterBuilder& addGroupBy(const std::string& column);
+-
+-    std::string buildSQL() const;
+-
+-    std::vector<std::vector<std::string>> fieldsKeys;
+-    
+-private:
+-    std::unique_ptr<Json> _query;
+-
+-    std::string join(const std::vector<std::string>& vec, const std::string& delimiter) const;
+-    std::string parseSelect() const;
+-    std::string parseWhere() const;
+-    std::string parseJoins() const;
+-    std::string parseGroupBy() const;
+-    std::string parseHaving() const;
+-    std::string parseOrderBy() const;
+-    std::string parseLimit() const;
+-
+-public:
+-    bool lazyBuild = false;
+-};
+-
+-#endif // TFILTERBUILDER_H
++#ifndef TFILTERBUILDER_H
++#define TFILTERBUILDER_H
++
++#include <string>
++#include <vector>
++#include <optional>
++
++#include "core/Tob.hpp"
++#include "db/Ttable.h"
++
++
++
++enum class JoinType {INNER, LEFT, RIGHT, FULL, CROSS};
++
++inline std::string strJoin(JoinType type)
++{
++    switch (type)
++    {
++    case JoinType::INNER:
++        return "INNER";
++    case JoinType::LEFT:
++        return "LEFT";
++    case JoinType::RIGHT:
++        return "RIGHT";
++    case JoinType::FULL:
++        return "FULL";
++    case JoinType::CROSS:
++        return "CROSS";
++    }
++    return "INNER";
++}
++
++// --- Structures de clause ---
++struct SelectClause {
++    std::vector<std::string> columns;
++    bool distinct = false;
++};
++
++struct WhereCondition {
++    std::string column;
++    std::string op;
++    std::string value;
++};
++
++struct OrderByClause {
++    std::vector<std::string> columns;
++};
++
++struct JoinClause {
++    std::string type;
++    std::string table;
++    std::string on;
++};
++
++class TFilterBuilder {
++public:
++    TFilterBuilder();
++
++    TFilterBuilder& select();
++    TFilterBuilder& distinct();
++
++    TFilterBuilder& select(const SelectClause& clause);
++    TFilterBuilder& addSelect(const std::string& column);
++    TFilterBuilder& addSelect(const SelectClause& clause);
++    TFilterBuilder& from(const std::string& table);
++    TFilterBuilder& where(const std::vector<WhereCondition>& conditions);
++    TFilterBuilder& joins(const std::vector<JoinClause>& joinList);
++    TFilterBuilder& groupBy(const std::vector<std::string>& columns);
++    TFilterBuilder& having(const std::string& condition);
++    TFilterBuilder& orderBy(const OrderByClause& clause);
++    TFilterBuilder& limit(int max);
++
++    TFilterBuilder& addGroupBy(const std::string& column);
++
++    std::string buildSQL() const;
++
++    std::vector<std::vector<std::string>> fieldsKeys;
++    std::vector<std::vector<TtableField>> tableFields;
++    
++private:
++    std::unique_ptr<Json> _query;
++
++    std::string join(const std::vector<std::string>& vec, const std::string& delimiter) const;
++    std::string parseSelect() const;
++    std::string parseWhere() const;
++    std::string parseJoins() const;
++    std::string parseGroupBy() const;
++    std::string parseHaving() const;
++    std::string parseOrderBy() const;
++    std::string parseLimit() const;
++
++public:
++    bool lazyBuild = false;
++};
++
++#endif // TFILTERBUILDER_H
+diff --git a/cpp/include/ms/TitemLoad.hpp b/cpp/include/ms/TitemLoad.hpp
+index 51d6bc1..7ccf7b2 100644
+--- a/cpp/include/ms/TitemLoad.hpp
++++ b/cpp/include/ms/TitemLoad.hpp
+@@ -1,26 +1,27 @@
+-#pragma once
+-
+-#include "TitemLoad.h"
+-
+-#include "ms/TmsDeep.hpp"
+-#include "ms/Tms.h"
+-
+-
+-template <typename... Ts>
+-Tlist<Ts...> TitemLoad<Ts...>::get(std::shared_ptr<Tms<Ts...>> tms, std::shared_ptr<TFilterBuilder> builder)
+-{
+-    using T = typename std::tuple_element<0, std::tuple<Ts...>>::type;
+-
+-    builder->fieldsKeys = tms->allFieldsKeys();
+-    std::string data_ = TmsDeep::read(tms->modelClass(), builder);
+-    Json parsed = Json::parse(data_);
+-
+-    if constexpr (sizeof...(Ts) == 1) {
+-        auto list = Tob::parse<T>(data_);
+-        return Tlist<T>(tms, list);
+-    }
+-    else {
+-        auto list = Tob::parseTuples<Ts...>(data_);
+-        return Tlist<Ts...>(tms, list);
+-    }
+-}
++#pragma once
++
++#include "TitemLoad.h"
++
++#include "ms/TmsDeep.hpp"
++#include "ms/Tms.h"
++
++
++template <typename... Ts>
++Tlist<Ts...> TitemLoad<Ts...>::get(std::shared_ptr<Tms<Ts...>> tms, std::shared_ptr<TFilterBuilder> builder)
++{
++    using T = typename std::tuple_element<0, std::tuple<Ts...>>::type;
++
++    builder->tableFields = tms->tableAllFields();
++    builder->fieldsKeys = tms->allFieldsKeys();
++    std::string data_ = TmsDeep::read(tms->modelClass(), builder);
++    Json parsed = Json::parse(data_);
++
++    if constexpr (sizeof...(Ts) == 1) {
++        auto list = Tob::parse<T>(data_);
++        return Tlist<T>(tms, list);
++    }
++    else {
++        auto list = Tob::parseTuples<Ts...>(data_);
++        return Tlist<Ts...>(tms, list);
++    }
++}
+diff --git a/cpp/include/ms/Tms.h b/cpp/include/ms/Tms.h
+index 84874de..d473a46 100644
+--- a/cpp/include/ms/Tms.h
++++ b/cpp/include/ms/Tms.h
+@@ -1,138 +1,141 @@
+-#pragma once
+-
+-#include "core/Tclass.h"
+-#include "field/TFields.hpp"
+-#include "field/TBaseField.hpp"
+-#include "db/Tdb.h"
+-#include "db/Ttable.h"
+-#include <memory>
+-#include <string>
+-#include <vector>
+-
+-#include "modeler/TModeler.h"
+-#include "ms/TFilterBuilder.h"
+-#include "Tlist.h"
+-#include "TmObserver.h"
+-#include "TResult.h"
+-
+-template <typename... Ts>
+-class Tms : public Tob{
+-private:
+-    using T = typename std::tuple_element<0, std::tuple<Ts...>>::type;
+-    using TupleType = std::tuple<std::reference_wrapper<Ts>...>;
+-public:
+-    Tms(){}
+-
+-    // Check if the model class exists (not null)
+-    bool exists();
+-
+-    // Return the name of the model
+-    Tclass* modelClass();
+-    std::string name();
+-    std::vector<std::string> fieldsKeys();
+-    std::vector<std::vector<std::string>> allFieldsKeys();
+-    std::vector<std::string> geoFieldsKeys();
+-    std::string dbId();
+-    bool clear();
+-    bool migrate();
+-
+-    Tlist<Ts...> all();
+-    Tlist<Ts...> get(KeysType& keys);
+-    T get(int k);
+-    T getById(int id);
+-    T getByKey(int lid);
+-
+-    Tms<Ts...> join(JoinType type);
+-    template <typename... NewTypes>
+-    Tms<Ts..., NewTypes...> with(Ts&... ts, NewTypes&... args);
+-    Tms<Ts...> with(T& t);
+-
+-    TqResult query(std::string sql);
+-
+-    Tlist<Ts...> filter(Tx& x);
+-    Tlist<Ts...> filter(Tx&& x);
+-    Tlist<Ts...> filter(T& item, Tx& x);
+-    Tlist<Ts...> filter(std::shared_ptr<TupleType> tuplet, Tx& x);
+-
+-
+-    Tlist<Ts...> order(Tx& tx);
+-    Tlist<Ts...> order(T& item, Tx& x);
+-    Tlist<Ts...> order(std::shared_ptr<TupleType> tuplet, Tx& tx);
+-    template<typename... Args>
+-    Tlist<Ts...> group(Args&... args);
+-    void groupByItem(T& item, Tx& x);
+-    void groupByTuple(std::shared_ptr<TupleType> tuplet, Tx& tx);
+-
+-
+-    Tms<Ts...> lazy(bool v=true);
+-    Tlist<Ts...> ibuild();
+-    Tlist<Ts...> build();
+-
+-
+-    Tlist<Ts...> filter();
+-    Tlist<Ts...> limit(int count);
+-
+-
+-    template <typename... Ts2>
+-    int save(T& first, Ts2&... rest);
+-    template <typename... Ts2>
+-    int simulate(T* first, Ts2*... rest);
+-    template <typename... Ts2>
+-    int create(T* first, Ts2*... rest);
+-    template <typename... Ts2>
+-    int update(T& first, Ts2&... rest);
+-    template <typename... Ts2>
+-    int del(T& first, Ts2&... rest);
+-
+-    int save(Tlist<T> instances);
+-    int create(Tlist<T*>& instances);
+-    int create(std::vector<T> instances);
+-    int update(Tlist<T> instances);
+-
+-    int save(std::vector<T> instances);
+-    int update(std::vector<T> instances);
+-    int del(Tlist<T> instances);
+-    int del(std::vector<T> instances);
+-
+-
+-
+-    void addObserver(const std::shared_ptr<TModelObserver>& observer);
+-    void removeObserver(const std::shared_ptr<TModelObserver>& observer);
+-    void onModelChange(Callback c);
+-    void onSave(Callback c);
+-    void onCreate(Callback c);
+-    void onUpdate(Callback c);
+-    void onDelete(Callback c);
+-
+-public:
+-    std::shared_ptr<TFilterBuilder> _builder = nullptr;
+-    std::shared_ptr<TupleType> _tuplet = nullptr;
+-    
+-private:
+-    bool _isReady = false;
+-    Tclass* _modelClass = nullptr;
+-    T* _instance = nullptr;
+-
+-    std::shared_ptr<TModelCallback> _model_callback;
+-
+-    JoinType joinType = JoinType::INNER;
+-
+-
+-
+-    void setup(Tclass* modelClass);
+-
+-    void base_prepare();
+-    void prepare();
+-
+-    void initCallbacks();
+-
+-public: //
+-    void select();
+-
+-private:
+-    void fillTx(Tx& x, std::string modelName, AnyList modelFields);
+-    template <typename Tuple, std::size_t... Is>
+-    void applyImpl(Tuple& tuple, Tx& tx, std::index_sequence<Is...>);
+-
+-    void apply(TupleType& tuple, Tx& tx);
+-};
++#pragma once
++
++#include "core/Tclass.h"
++#include "field/TFields.hpp"
++#include "field/TBaseField.hpp"
++#include "db/Tdb.h"
++#include "db/Ttable.h"
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "modeler/TModeler.h"
++#include "ms/TFilterBuilder.h"
++#include "Tlist.h"
++#include "TmObserver.h"
++#include "TResult.h"
++
++template <typename... Ts>
++class Tms : public Tob{
++private:
++    using T = typename std::tuple_element<0, std::tuple<Ts...>>::type;
++    using TupleType = std::tuple<std::reference_wrapper<Ts>...>;
++public:
++    Tms(){}
++
++    // Check if the model class exists (not null)
++    bool exists();
++
++    // Return the name of the model
++    Tclass* modelClass();
++    std::string name();
++    std::vector<std::string> fieldsKeys();
++    std::vector<std::vector<std::string>> allFieldsKeys();
++    std::vector<TtableField> tableFields();
++    std::vector<std::vector<TtableField>> tableAllFields();
++    std::vector<std::string> geoFieldsKeys();
++    std::string dbId();
++    bool clear();
++    bool migrate();
++
++    Tlist<Ts...> all();
++    Tlist<Ts...> get(KeysType& keys);
++    T get(int k);
++    T getById(int id);
++    T getByKey(int lid);
++
++    Tms<Ts...> join(JoinType type);
++    template <typename... NewTypes>
++    Tms<Ts..., NewTypes...> with(Ts&... ts, NewTypes&... args);
++    Tms<Ts...> with(T& t);
++
++    TqResult query(std::string sql);
++
++    Tlist<Ts...> filter(Tx& x);
++    Tlist<Ts...> filter(Tx&& x);
++    Tlist<Ts...> filter(T& item, Tx& x);
++    Tlist<Ts...> filter(std::shared_ptr<TupleType> tuplet, Tx& x);
++
++
++    Tlist<Ts...> order(Tx& tx);
++    Tlist<Ts...> order(T& item, Tx& x);
++    Tlist<Ts...> order(std::shared_ptr<TupleType> tuplet, Tx& tx);
++    template<typename... Args>
++    Tlist<Ts...> group(Args&... args);
++    void groupByItem(T& item, Tx& x);
++    void groupByTuple(std::shared_ptr<TupleType> tuplet, Tx& tx);
++
++
++    Tms<Ts...> lazy(bool v=true);
++    Tlist<Ts...> ibuild();
++    Tlist<Ts...> build();
++
++
++    Tlist<Ts...> filter();
++    Tlist<Ts...> limit(int count);
++
++
++    template <typename... Ts2>
++    int save(T& first, Ts2&... rest);
++    template <typename... Ts2>
++    int simulate(T* first, Ts2*... rest);
++    template <typename... Ts2>
++    int create(T* first, Ts2*... rest);
++    template <typename... Ts2>
++    int update(T& first, Ts2&... rest);
++    template <typename... Ts2>
++    int del(T& first, Ts2&... rest);
++
++    int save(Tlist<T> instances);
++    int create(Tlist<T*>& instances);
++    int create(std::vector<T> instances);
++    int update(Tlist<T> instances);
++
++    int save(std::vector<T> instances);
++    int update(std::vector<T> instances);
++    int del(Tlist<T> instances);
++    int del(std::vector<T> instances);
++
++
++
++    void addObserver(const std::shared_ptr<TModelObserver>& observer);
++    void removeObserver(const std::shared_ptr<TModelObserver>& observer);
++    void onModelChange(Callback c);
++    void onSave(Callback c);
++    void onCreate(Callback c);
++    void onUpdate(Callback c);
++    void onDelete(Callback c);
++
++public:
++    std::shared_ptr<TFilterBuilder> _builder = nullptr;
++    std::shared_ptr<TupleType> _tuplet = nullptr;
++    
++private:
++    std::vector<std::vector<TtableField>> _tableAllFields;
++    bool _isReady = false;
++    Tclass* _modelClass = nullptr;
++    T* _instance = nullptr;
++
++    std::shared_ptr<TModelCallback> _model_callback;
++
++    JoinType joinType = JoinType::INNER;
++
++
++
++    void setup(Tclass* modelClass);
++
++    void base_prepare();
++    void prepare();
++
++    void initCallbacks();
++
++public: //
++    void select();
++
++private:
++    void fillTx(Tx& x, std::string modelName, AnyList modelFields);
++    template <typename Tuple, std::size_t... Is>
++    void applyImpl(Tuple& tuple, Tx& tx, std::index_sequence<Is...>);
++
++    void apply(TupleType& tuple, Tx& tx);
++};
+diff --git a/cpp/include/ms/Tms.hpp b/cpp/include/ms/Tms.hpp
+index 1578b3f..62ccc74 100644
+--- a/cpp/include/ms/Tms.hpp
++++ b/cpp/include/ms/Tms.hpp
+@@ -1,235 +1,257 @@
+-#pragma once
+-
+-#include "Tms.h"
+-#include "field/TField.h"
+-
+-#include "ms/TitemCreate.hpp"
+-#include "ms/TitemDelete.hpp"
+-#include "ms/TitemUpdate.hpp"
+-#include "ms/TitemLoad.hpp"
+-
+-#include "TmsAdapter.hpp"
+-#include "TmsCrud.hpp"
+-#include "TmsDeep.hpp"
+-#include "TmsFilter.hpp"
+-#include "TmsObserver.hpp"
+-
+-
+-
+-template <typename... Ts>
+-template <typename... NewTypes>
+-Tms<Ts..., NewTypes...> Tms<Ts...>::with(Ts&... ts, NewTypes&... args) {
+-    auto newTms = Tms<Ts..., NewTypes...>();
+-
+-    if (newTms._builder) {
+-        _builder.reset();
+-    }
+-    newTms._builder = std::make_shared<TFilterBuilder>();
+-
+-    newTms.select();
+-
+-    newTms._builder->from(name());
+-
+-    newTms._tuplet = std::make_shared<std::tuple<std::reference_wrapper<Ts>..., std::reference_wrapper<NewTypes>...>>(
+-        std::ref(ts)..., std::ref(args)...);
+-
+-    return newTms;
+-}
+-template <typename... Ts>
+-Tms<Ts...> Tms<Ts...>::with(T& t)
+-{
+-    if (_builder) {
+-        _builder.reset();
+-    }
+-    _builder = std::make_shared<TFilterBuilder>();
+-
+-    select();
+-
+-    _builder->from(name());
+-    _instance = &t;
+-    return *this;
+-}
+-
+-template <typename T>
+-constexpr bool hasGeo() {
+-    Tms<T> tms;
+-    std::vector<std::string> geo = tms.geoFieldsKeys();
+-    return !geo.empty();
+-}
+-
+-template <typename T>
+-void selectUnique(std::shared_ptr<TFilterBuilder> builder) {
+-    Tms<T> tms;
+-    std::string modelName = tms.name(); // Ex: "models_geo_Road"
+-
+-    std::vector<std::string> fields = tms.fieldsKeys();
+-    std::vector<std::string> geoFields = tms.geoFieldsKeys();
+-    std::vector<std::string> normalizeFields;
+-
+-    for (const std::string& field : fields) {
+-        std::string fullName = modelName + "." + field;
+-        if (std::find(geoFields.begin(), geoFields.end(), field) != geoFields.end()) {
+-            normalizeFields.push_back("AsText(" + fullName + ") AS " + field);
+-        }
+-        else {
+-            normalizeFields.push_back(fullName);
+-        }
+-    }
+-
+-    SelectClause clause;
+-    clause.columns = normalizeFields;
+-    clause.distinct = false;
+-
+-    builder->addSelect(clause); // on ajoute les colonnes au SELECT global
+-}
+-
+-
+-template <typename... Ts>
+-void Tms<Ts...>::select() {
+-    if constexpr (sizeof...(Ts) == 1) {
+-        // Cas simple : un seul type
+-        using T = typename std::tuple_element<0, std::tuple<Ts...>>::type;
+-        selectUnique<T>(_builder);
+-    }
+-    else {
+-        // Détecter si au moins un type a une géométrie
+-        bool anyGeo = (hasGeo<Ts>() || ...);
+-
+-        if (anyGeo) {
+-            std::apply([&](auto... args) {
+-                (..., selectUnique<decltype(args)>(_builder));
+-                }, std::tuple<Ts...>{});
+-        }
+-    }
+-}
+-
+-
+-template <typename... Ts>
+-void Tms<Ts...>::base_prepare()
+-{
+-    if (_isReady) { return; }
+-
+-    if (_instance == nullptr)
+-    {
+-        _instance = new T();
+-    }
+-    if (_modelClass == nullptr)
+-    {
+-        _modelClass = &_instance->clazz();
+-    }
+-}
+-
+-template <typename... Ts>
+-void Tms<Ts...>::prepare()
+-{
+-    if (_isReady) { return; }
+-
+-    base_prepare();
+-
+-    setup(_modelClass);
+-
+-    initCallbacks();
+-}
+-
+-template <typename... Ts>
+-bool Tms<Ts...>::exists() {
+-    base_prepare();
+-    return TmsDeep::exists(_modelClass);
+-}
+-
+-// Get the model's class
+-template <typename... Ts>
+-Tclass* Tms<Ts...>::modelClass() {
+-    return _modelClass;
+-}
+-
+-// Get the model's name
+-template <typename... Ts>
+-std::string Tms<Ts...>::name() {
+-    prepare();
+-
+-    return _modelClass->getModelName();
+-}
+-
+-// Get the model's fields
+-template <typename... Ts>
+-std::vector<std::string> Tms<Ts...>::fieldsKeys() {
+-    prepare();
+-
+-    return TmsDeep::fieldsKeys(_modelClass);
+-}
+-
+-// Get the model's fields
+-template <typename... Ts>
+-std::vector<std::string> Tms<Ts...>::geoFieldsKeys() {
+-    prepare();
+-
+-    return TmsDeep::geoFieldsKeys(_modelClass);
+-}
+-
+-// Get the models fields keys
+-template <typename... Ts>
+-std::vector<std::vector<std::string>> Tms<Ts...>::allFieldsKeys() {
+-    std::vector<std::vector<std::string>> result;
+-
+-    // Pour chaque type T dans Ts, on crée un Tms<T> temporaire et on appelle fieldsKeys()
+-    // On utilise l'initialisation d'une liste pour forcer l'expansion du pack
+-    (void)std::initializer_list<int>{
+-        (result.push_back(Tms<Ts>{}.fieldsKeys()), 0)... // virgule pour renvoyer 0
+-    };
+-
+-    return result;
+-}
+-
+-// Get the model's db name
+-template <typename... Ts>
+-std::string Tms<Ts...>::dbId() {
+-    prepare();
+-
+-    return _modelClass->geTdb();
+-}
+-
+-template <typename... Ts>
+-bool Tms<Ts...>::clear()
+-{
+-    if (exists())
+-    {
+-        bool result = TmsDeep::clear(_modelClass, {});
+-        if (result)
+-        {
+-            _isReady = false;
+-            return result;
+-        }
+-    }
+-    return false;
+-}
+-
+-
+-template <typename... Ts>
+-Tms<Ts...> Tms<Ts...>::lazy(bool v)
+-{
+-    _builder->lazyBuild = v;
+-    return *this;
+-}
+-template <typename... Ts>
+-Tlist<Ts...> Tms<Ts...>::ibuild()
+-{
+-    if (!_builder->lazyBuild) {
+-        return build();
+-    }
+-    return Tlist<Ts...>(std::make_shared<Tms<Ts...>>(*this));
+-}
+-
+-template <typename... Ts>
+-Tlist<Ts...> Tms<Ts...>::build()
+-{
+-    prepare();
+-
+-    return TitemLoad<Ts...>::get(std::make_shared<Tms<Ts...>>(*this), _builder);
+-}
+-
+-template <typename... Ts>
+-void Tms<Ts...>::setup(Tclass* modelClass)
+-{
+-    _isReady = TmsAdapter::setup(modelClass);
+-}
++#pragma once
++
++#include "Tms.h"
++#include "ms/TmsAdapter.hpp"
++#include "field/TField.h"
++
++#include "ms/TitemCreate.hpp"
++#include "ms/TitemDelete.hpp"
++#include "ms/TitemUpdate.hpp"
++#include "ms/TitemLoad.hpp"
++
++#include "TmsAdapter.hpp"
++#include "TmsCrud.hpp"
++#include "TmsDeep.hpp"
++#include "TmsFilter.hpp"
++#include "TmsObserver.hpp"
++
++
++
++template <typename... Ts>
++template <typename... NewTypes>
++Tms<Ts..., NewTypes...> Tms<Ts...>::with(Ts&... ts, NewTypes&... args) {
++    auto newTms = Tms<Ts..., NewTypes...>();
++
++    if (newTms._builder) {
++        _builder.reset();
++    }
++    newTms._builder = std::make_shared<TFilterBuilder>();
++
++    newTms.select();
++
++    newTms._builder->from(name());
++
++    newTms._tuplet = std::make_shared<std::tuple<std::reference_wrapper<Ts>..., std::reference_wrapper<NewTypes>...>>(
++        std::ref(ts)..., std::ref(args)...);
++
++    return newTms;
++}
++template <typename... Ts>
++Tms<Ts...> Tms<Ts...>::with(T& t)
++{
++    if (_builder) {
++        _builder.reset();
++    }
++    _builder = std::make_shared<TFilterBuilder>();
++
++    select();
++
++    _builder->from(name());
++    _instance = &t;
++    return *this;
++}
++
++template <typename T>
++constexpr bool hasGeo() {
++    Tms<T> tms;
++    std::vector<std::string> geo = tms.geoFieldsKeys();
++    return !geo.empty();
++}
++
++template <typename T>
++void selectUnique(std::shared_ptr<TFilterBuilder> builder) {
++    Tms<T> tms;
++    std::string modelName = tms.name(); // Ex: "models_geo_Road"
++
++    std::vector<std::string> fields = tms.fieldsKeys();
++    std::vector<std::string> geoFields = tms.geoFieldsKeys();
++    std::vector<std::string> normalizeFields;
++
++    for (const std::string& field : fields) {
++        std::string fullName = modelName + "." + field;
++        if (std::find(geoFields.begin(), geoFields.end(), field) != geoFields.end()) {
++            normalizeFields.push_back("AsText(" + fullName + ") AS " + field);
++        }
++        else {
++            normalizeFields.push_back(fullName);
++        }
++    }
++
++    SelectClause clause;
++    clause.columns = normalizeFields;
++    clause.distinct = false;
++
++    builder->addSelect(clause); // on ajoute les colonnes au SELECT global
++}
++
++
++template <typename... Ts>
++void Tms<Ts...>::select() {
++    if constexpr (sizeof...(Ts) == 1) {
++        // Cas simple : un seul type
++        using T = typename std::tuple_element<0, std::tuple<Ts...>>::type;
++        selectUnique<T>(_builder);
++    }
++    else {
++        // Détecter si au moins un type a une géométrie
++        bool anyGeo = (hasGeo<Ts>() || ...);
++
++        if (anyGeo) {
++            std::apply([&](auto... args) {
++                (..., selectUnique<decltype(args)>(_builder));
++                }, std::tuple<Ts...>{});
++        }
++    }
++}
++
++
++template <typename... Ts>
++void Tms<Ts...>::base_prepare()
++{
++    if (_isReady) { return; }
++
++    if (_instance == nullptr)
++    {
++        _instance = new T();
++    }
++    if (_modelClass == nullptr)
++    {
++        _modelClass = &_instance->clazz();
++    }
++}
++
++template <typename... Ts>
++void Tms<Ts...>::prepare()
++{
++    if (_isReady) { return; }
++
++    base_prepare();
++
++    setup(_modelClass);
++
++    initCallbacks();
++}
++
++template <typename... Ts>
++bool Tms<Ts...>::exists() {
++    base_prepare();
++    return TmsDeep::exists(_modelClass);
++}
++
++// Get the model's class
++template <typename... Ts>
++Tclass* Tms<Ts...>::modelClass() {
++    return _modelClass;
++}
++
++// Get the model's name
++template <typename... Ts>
++std::string Tms<Ts...>::name() {
++    prepare();
++
++    return _modelClass->getModelName();
++}
++
++// Get the model's fields
++template <typename... Ts>
++std::vector<TtableField> Tms<Ts...>::tableFields()
++{
++    prepare();
++    return TmsAdapter::tableFields(_modelClass);
++}
++
++template <typename... Ts>
++std::vector<std::vector<TtableField>> Tms<Ts...>::tableAllFields()
++{
++    if (!_tableAllFields.empty()) {
++        return _tableAllFields;
++    }
++
++    (void)std::initializer_list<int>{
++        (_tableAllFields.push_back(Tms<Ts>{}.tableFields()), 0)...
++    };
++
++    return _tableAllFields;
++}
++
++template <typename... Ts>
++std::vector<std::string> Tms<Ts...>::fieldsKeys() {
++    prepare();
++
++    return TmsDeep::fieldsKeys(_modelClass);
++}
++
++// Get the model's fields
++template <typename... Ts>
++std::vector<std::string> Tms<Ts...>::geoFieldsKeys() {
++    prepare();
++
++    return TmsDeep::geoFieldsKeys(_modelClass);
++}
++
++// Get the models fields keys
++template <typename... Ts>
++std::vector<std::vector<std::string>> Tms<Ts...>::allFieldsKeys() {
++    std::vector<std::vector<std::string>> result;
++
++    // Pour chaque type T dans Ts, on crée un Tms<T> temporaire et on appelle fieldsKeys()
++    // On utilise l'initialisation d'une liste pour forcer l'expansion du pack
++    (void)std::initializer_list<int>{
++        (result.push_back(Tms<Ts>{}.fieldsKeys()), 0)... // virgule pour renvoyer 0
++    };
++
++    return result;
++}
++
++// Get the model's db name
++template <typename... Ts>
++std::string Tms<Ts...>::dbId() {
++    prepare();
++
++    return _modelClass->geTdb();
++}
++
++template <typename... Ts>
++bool Tms<Ts...>::clear()
++{
++    if (exists())
++    {
++        bool result = TmsDeep::clear(_modelClass, {});
++        if (result)
++        {
++            _isReady = false;
++            return result;
++        }
++    }
++    return false;
++}
++
++
++template <typename... Ts>
++Tms<Ts...> Tms<Ts...>::lazy(bool v)
++{
++    _builder->lazyBuild = v;
++    return *this;
++}
++template <typename... Ts>
++Tlist<Ts...> Tms<Ts...>::ibuild()
++{
++    if (!_builder->lazyBuild) {
++        return build();
++    }
++    return Tlist<Ts...>(std::make_shared<Tms<Ts...>>(*this));
++}
++
++template <typename... Ts>
++Tlist<Ts...> Tms<Ts...>::build()
++{
++    prepare();
++
++    return TitemLoad<Ts...>::get(std::make_shared<Tms<Ts...>>(*this), _builder);
++}
++
++template <typename... Ts>
++void Tms<Ts...>::setup(Tclass* modelClass)
++{
++    _isReady = TmsAdapter::setup(modelClass);
++}
+diff --git a/cpp/include/ms/TmsAdapter.hpp b/cpp/include/ms/TmsAdapter.hpp
+index 9ebd2fa..8bbf8f2 100644
+--- a/cpp/include/ms/TmsAdapter.hpp
++++ b/cpp/include/ms/TmsAdapter.hpp
+@@ -1,9 +1,11 @@
+-#pragma once
+-
+-#include "core/Tob.hpp"
+-
+-class TmsAdapter : public Tob
+-{
+-public:
+-    static bool setup(Tclass* modelClass);
+-};
++#pragma once
++
++#include "core/Tob.hpp"
++#include "db/Ttable.h"
++
++class TmsAdapter : public Tob
++{
++public:
++    static bool setup(Tclass* modelClass);
++    static std::vector<TtableField> tableFields(Tclass* modelClass);
++};

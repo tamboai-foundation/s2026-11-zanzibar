@@ -155,6 +155,6 @@ class Reaction : public TModel<Reaction> {
 // Nouvelle version : les anciennes bases sont conservées.
 constexpr int NGOMA_DB_VERSION = 7;
 
-void initTModeler();
+void initTModeler(const QString &databasePath = QString());
 
 #endif // MODELS_H

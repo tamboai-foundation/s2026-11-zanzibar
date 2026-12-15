@@ -6,3 +6,6 @@ CMakeLists.txt.user
 *.db
 *.sqlite
 *.sqlite3
+
+# Compilation indépendante de vérification
+build-repro/
