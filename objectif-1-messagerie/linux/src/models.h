@@ -4,6 +4,9 @@
 #include <QObject>
 #include <model/TModel.hpp>
 
+// TModeler C++ (Eclipse) : mêmes packages qu'en Kotlin (ai.tambo.tmodeler.*)
+using namespace ai::tambo::tmodeler;
+
 // Schema local : conserve le package pour les références ModelField.
 #define NGOMA_SCHEMA(CLASSNAME, PACKAGE, ...) \
 private: \
