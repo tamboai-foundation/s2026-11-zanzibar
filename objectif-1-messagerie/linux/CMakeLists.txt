@@ -159,6 +159,11 @@ target_sources(appNGoma PRIVATE
 )
 
 target_sources(appNGoma PRIVATE
+    src/accounts/AccountBridge.hpp
+    src/accounts/AccountBridge.cpp
+)
+
+target_sources(appNGoma PRIVATE
     $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
 )
 # ============================================================

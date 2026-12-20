@@ -6,26 +6,46 @@ import models 1.0
 QtObject {
     id: bridge
 
-    // --- Compte ---
-    property var user: null          // { id, name } ou null
+    // --- Compte (modèles TModeler User et Profile, via le singleton Accounts) ---
+    property var user: null          // { id, name, bio, joinedAt, ... } ou null
+    property string lastError: ""    // dernier message d'erreur, à afficher dans les écrans
+    property var directory: []       // annuaire : { id, name, bio, joinedAt }
+
+    function _setUser(id) {
+        var p = Accounts.getProfile(id)
+        user = (p && p.id !== undefined) ? p : null
+        refreshDirectory()
+        return user
+    }
+    function refreshDirectory() { directory = Accounts.searchUsers("") }
+
     function restoreSession() { return user }
+
+    // Retourne l'utilisateur connecté, ou null (message dans lastError).
     function login(identifier, password) {
-        user = { id: 1, name: identifier.trim() || "Moi", bio: "", joinedAt: Date.now() }
-        return user
+        var r = Accounts.login(identifier, password)
+        lastError = r.ok ? "" : r.error
+        return r.ok ? _setUser(r.userId) : null
     }
+
+    // L'identifiant saisi est un e-mail s'il contient "@", sinon un téléphone.
     function register(name, identifier, password) {
-        user = { id: 1, name: name.trim() || "Moi", bio: "", joinedAt: Date.now() }
-        return user
+        var id = identifier.trim()
+        var isEmail = id.indexOf("@") >= 0
+        var r = Accounts.registerUser(name, isEmail ? id : "", isEmail ? "" : id, password)
+        lastError = r.ok ? "" : r.error
+        return r.ok ? _setUser(r.userId) : null
     }
-    function logout() { user = null }
+
+    function logout() { Accounts.logout(); user = null }
 
     // --- Messagerie persistée dans SQLite ---
-    readonly property int me: 1
+    readonly property int me: user ? user.id : 0
     property MessagingBridge db: MessagingBridge {}
     property var conversations: []
     property var messages: []
 
-    Component.onCompleted: reload()
+    Component.onCompleted: { reload(); refreshDirectory() }
 
     function reload() {
         conversations = db.loadConversations()
@@ -96,28 +116,15 @@ QtObject {
     }
 
     // --- Gestion des utilisateurs (M1 SI, module 1) ---
-    readonly property var others: {
-        var now = Date.now()
-        return [
-            { id: 2, name: "Awa Traoré", bio: "Développeuse mobile, Bamako.", joinedAt: now - 30 * 86400000 },
-            { id: 3, name: "Kofi Mensah", bio: "Design et vidéo, Accra.", joinedAt: now - 20 * 86400000 },
-            { id: 4, name: "Fatou Diop", bio: "Étudiante en informatique, Dakar.", joinedAt: now - 12 * 86400000 },
-            { id: 5, name: "Moussa Keita", bio: "Cybersécurité.", joinedAt: now - 5 * 86400000 },
-            { id: 6, name: "Aïcha Bello", bio: "Passionnée de musique et de code.", joinedAt: now - 2 * 86400000 }
-        ]
-    }
-    function users(query) {
-        var all = (user ? [user] : []).concat(others)
-        var q = (query || "").toLowerCase()
-        return all.filter(function (u) {
-            return !q || u.name.toLowerCase().indexOf(q) >= 0 || (u.bio || "").toLowerCase().indexOf(q) >= 0
-        })
-    }
+    function users(query) { return Accounts.searchUsers(query || "") }
+
     function userById(id) {
-        var all = (user ? [user] : []).concat(others)
-        for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i]
-        return null
+            if (user && user.id === id) return user
+            for (var i = 0; i < directory.length; i++)
+                if (directory[i].id === id) return directory[i]
+            return null
     }
+
     function timeAgo(t) {
         var s = Math.max(1, Math.round((Date.now() - t) / 1000))
         if (s < 60) return "à l'instant"
@@ -127,10 +134,18 @@ QtObject {
     }
     function authorName(id) { var u = userById(id); return u ? u.name : "Utilisateur" }
     function updateProfile(name, bio) {
-        if (!user) return
-        user = Object.assign({}, user, { name: name.trim() || user.name, bio: bio.trim() })
-    }
-    function deleteAccount() { logout() }
+            if (!user) return
+            var r = Accounts.updateProfile(name, bio, user.location || "", user.avatar || "",
+                                           user.visibility || "public")
+            lastError = r.ok ? "" : r.error
+            if (r.ok) _setUser(user.id)
+        }
+    // Désactivation du compte (suppression logique) : il disparaît des recherches.
+       function deleteAccount() {
+           var r = Accounts.deactivateAccount()
+           lastError = r.ok ? "" : r.error
+           if (r.ok) { user = null; refreshDirectory() }
+       }
 
     // --- Publications vidéo (M1 SI, module 3) ---
     property var posts: {
