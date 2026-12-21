@@ -11,7 +11,24 @@ Rectangle {
     property string query: ""
     property int selectedId: 0
     readonly property var selectedUser: { MockBridge.user; return MockBridge.userById(selectedId) }
+    property var selectedPosts: []
 
+function refreshSelectedPosts() {
+    selectedPosts = people.selectedId > 0
+        ? PublicationsBridge.postsByUser(people.selectedId)
+        : []
+}
+onSelectedIdChanged: refreshSelectedPosts()
+
+Component.onCompleted: refreshSelectedPosts()
+
+Connections {
+    target: PublicationsBridge
+
+    function onPostsChanged() {
+        people.refreshSelectedPosts()
+    }
+}
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -151,8 +168,8 @@ Rectangle {
                     orientation: ListView.Horizontal
                     spacing: 12
                     clip: true
-                    model: people.selectedUser ? MockBridge.userPosts(people.selectedUser.id) : []
-                    delegate: PostMiniature { required property var modelData; post: modelData }
+                    model: people.selectedPosts
+                   delegate: PostMiniature { required property var modelData; post: modelData }
                 }
                 Item { Layout.fillHeight: true }
             }

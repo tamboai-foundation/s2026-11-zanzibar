@@ -245,7 +245,26 @@ QVariantList PublicationsBridge::feed()
 
     return result;
 }
+QVariantList PublicationsBridge::postsByUser(int userId)
+{
+    QVariantList result;
 
+    if (userId <= 0) {
+        return result;
+    }
+
+    const QVariantList allPosts = feed();
+
+    for (const QVariant &entry : allPosts) {
+        const QVariantMap post = entry.toMap();
+
+        if (post.value("authorId").toInt() == userId) {
+            result.append(post);
+        }
+    }
+
+    return result;
+}
 QVariantMap PublicationsBridge::postById(int postId)
 {
     Post post = Post::tms.getByKey(postId);

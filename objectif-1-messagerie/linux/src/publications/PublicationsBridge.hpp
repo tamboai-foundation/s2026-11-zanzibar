@@ -25,6 +25,7 @@ public:
     void setCurrentUserId(int userId);
     // Publications
     Q_INVOKABLE QVariantList feed();
+    Q_INVOKABLE QVariantList postsByUser(int userId);
     Q_INVOKABLE QVariantMap postById(int postId);
     Q_INVOKABLE bool publishPost(const QString &caption,
                                  const QString &mediaPath);
