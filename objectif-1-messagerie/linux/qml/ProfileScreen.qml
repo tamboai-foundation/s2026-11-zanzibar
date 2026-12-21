@@ -10,8 +10,27 @@ Rectangle {
 
     property bool saved: false
     readonly property var me: MockBridge.user
-    readonly property var myPosts: { MockBridge.posts; return MockBridge.userPosts(MockBridge.me) }
+    property var myPosts: []
 
+function refreshMyPosts() {
+    myPosts = PublicationsBridge.currentUserId > 0
+        ? PublicationsBridge.postsByUser(PublicationsBridge.currentUserId)
+        : []
+}
+
+Component.onCompleted: refreshMyPosts()
+
+Connections {
+    target: PublicationsBridge
+
+    function onPostsChanged() {
+        profile.refreshMyPosts()
+    }
+
+    function onCurrentUserChanged() {
+        profile.refreshMyPosts()
+    }
+}
     ScrollView {
         anchors.fill: parent
         contentWidth: availableWidth

@@ -52,6 +52,7 @@ FetchContent_Declare(
     GIT_TAG v1.0.0
 )
 FetchContent_MakeAvailable(TModeler)
+FetchContent_GetProperties(TModeler SOURCE_DIR TMODELER_SOURCE_DIR)
 
 FetchContent_Declare(
     nlohmann_json
@@ -59,6 +60,25 @@ FetchContent_Declare(
     GIT_TAG v3.11.2
 )
 FetchContent_MakeAvailable(nlohmann_json)
+add_library(ngoma_tmodeler_tmsdeep_patch OBJECT
+    third_party/tmodeler-patches/TmsDeep.cpp
+)
+
+target_include_directories(ngoma_tmodeler_tmsdeep_patch
+    PRIVATE "${TMODELER_SOURCE_DIR}/include"
+)
+
+target_link_libraries(ngoma_tmodeler_tmsdeep_patch
+    PRIVATE nlohmann_json::nlohmann_json
+)
+
+target_compile_features(ngoma_tmodeler_tmsdeep_patch
+    PRIVATE cxx_std_20
+)
+
+set_target_properties(ngoma_tmodeler_tmsdeep_patch
+    PROPERTIES POSITION_INDEPENDENT_CODE ON
+)
 
 qt_add_resources(appNGoma "icon" PREFIX "/" FILES ngoma.png)
 
@@ -86,3 +106,60 @@ install(TARGETS appNGoma
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+target_sources(appNGoma PRIVATE
+    src/publications/PublicationsBridge.hpp
+    src/publications/PublicationsBridge.cpp
+)
+
+target_sources(appNGoma PRIVATE
+    src/accounts/AccountBridge.hpp
+    src/accounts/AccountBridge.cpp
+)
+
+target_sources(appNGoma PRIVATE
+    $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+)
+# ============================================================
+# TESTS AUTOMATISES : PUBLICATIONS ET INTERACTIONS
+# ============================================================
+
+include(CTest)
+
+if(BUILD_TESTING)
+
+    qt_add_executable(publications_security_test
+        tests/publications/PublicationsSecurityTest.cpp
+
+        src/models.h
+        src/models.cpp
+
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(publications_security_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(publications_security_test
+        PRIVATE src
+    )
+
+    target_link_libraries(publications_security_test
+    PRIVATE
+        Qt6::Core
+        Qt6::Sql
+        TModeler
+        TModelerQtAdapter
+        nlohmann_json::nlohmann_json
+)
+
+    add_test(
+        NAME publications_security
+        COMMAND publications_security_test
+    )
+
+endif()
