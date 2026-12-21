@@ -34,10 +34,7 @@ std::string sqlStringLiteral(const std::string &value)
 
 } // namespace
 
-
-
-
-
+namespace ai::tambo::tmodeler {
 bool TmsDeep::exists(Tclass* _modelClass)
 {
     return TModeler::getInstance().geTdb(_modelClass->geTdb()).tableExists(_modelClass->getModelName());
@@ -255,3 +252,4 @@ std::vector<std::string> TmsDeep::fieldsKeys(Tclass* _modelClass) {
 std::vector<std::string> TmsDeep::geoFieldsKeys(Tclass* _modelClass) {
     return _modelClass->geoFieldsKeys();
 }
+} // namespace ai::tambo::tmodeler

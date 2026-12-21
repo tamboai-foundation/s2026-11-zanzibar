@@ -48,58 +48,11 @@ include(FetchContent)
 
 FetchContent_Declare(
     TModeler
-    GIT_REPOSITORY https://github.com/TTT-GH/TModeler.git
-    GIT_TAG 9dd666abba67eddc68a253a97ce5ee4a063485b4
-    SOURCE_SUBDIR cpp
+    GIT_REPOSITORY https://github.com/eclipse-tmodeler/tmodeler-cpp.git
+    GIT_TAG v1.0.0
 )
 FetchContent_MakeAvailable(TModeler)
 FetchContent_GetProperties(TModeler SOURCE_DIR TMODELER_SOURCE_DIR)
-
-set(NGOMA_TMODELER_COMPAT_PATCH
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tmodeler-patches/legacy-compat.patch")
-
-if(NOT EXISTS "${NGOMA_TMODELER_COMPAT_PATCH}")
-    message(FATAL_ERROR "Patch de compatibilité TModeler introuvable.")
-endif()
-
-execute_process(
-    COMMAND git apply --check "${NGOMA_TMODELER_COMPAT_PATCH}"
-    WORKING_DIRECTORY "${TMODELER_SOURCE_DIR}"
-    RESULT_VARIABLE TMODELER_PATCH_CHECK
-    OUTPUT_QUIET
-    ERROR_QUIET
-)
-
-if(TMODELER_PATCH_CHECK EQUAL 0)
-
-    execute_process(
-        COMMAND git apply "${NGOMA_TMODELER_COMPAT_PATCH}"
-        WORKING_DIRECTORY "${TMODELER_SOURCE_DIR}"
-        RESULT_VARIABLE TMODELER_PATCH_APPLY
-    )
-
-    if(NOT TMODELER_PATCH_APPLY EQUAL 0)
-        message(FATAL_ERROR "Application du patch TModeler impossible.")
-    endif()
-
-else()
-
-    execute_process(
-        COMMAND git apply --reverse --check "${NGOMA_TMODELER_COMPAT_PATCH}"
-        WORKING_DIRECTORY "${TMODELER_SOURCE_DIR}"
-        RESULT_VARIABLE TMODELER_PATCH_REVERSE
-        OUTPUT_QUIET
-        ERROR_QUIET
-    )
-
-    if(NOT TMODELER_PATCH_REVERSE EQUAL 0)
-        message(FATAL_ERROR "Patch TModeler incompatible avec cette version.")
-    endif()
-
-    message(STATUS "Patch de compatibilité déjà appliqué.")
-
-endif()
-
 
 FetchContent_Declare(
     nlohmann_json
@@ -112,7 +65,7 @@ add_library(ngoma_tmodeler_tmsdeep_patch OBJECT
 )
 
 target_include_directories(ngoma_tmodeler_tmsdeep_patch
-    PRIVATE "${TMODELER_SOURCE_DIR}/cpp/include"
+    PRIVATE "${TMODELER_SOURCE_DIR}/include"
 )
 
 target_link_libraries(ngoma_tmodeler_tmsdeep_patch
