@@ -221,16 +221,34 @@ Rectangle {
         }
         Button {
             anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.rightMargin: 54
             anchors.verticalCenter: parent.verticalCenter
             text: "+ Publier"
             palette.button: Theme.brand
             palette.buttonText: "white"
             onClicked: {
-              publishCaption.text = ""
-              publishDialog.mediaPath = ""
-              publishDialog.open()
+                publishCaption.text = ""
+                publishDialog.mediaPath = ""
+                publishDialog.open()
             }
+        }
+
+        ToolButton {
+            anchors.right: parent.right
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            text: "⋮"
+            font.pixelSize: 25
+            onClicked: channelMenu.open()
+        }
+    }
+
+    Menu {
+        id: channelMenu
+
+        MenuItem {
+            text: "Créer une chaîne"
+            onTriggered: channelDialog.open()
         }
     }
 
@@ -403,6 +421,70 @@ Rectangle {
                     TextField { id: commentField; Layout.fillWidth: true; placeholderText: "Ajouter un commentaire…"; onAccepted: panel.submit() }
                     Button { text: panel.editing !== 0 ? "✓" : "➤"; enabled: commentField.text.trim() !== ""; onClicked: panel.submit() }
                 }
+            }
+        }
+    }
+
+
+    // Création d'une chaîne depuis le menu des publications
+    Dialog {
+        id: channelDialog
+        title: "Créer une chaîne"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        ColumnLayout {
+            width: 320
+            spacing: 10
+
+            TextField {
+                id: channelName
+                Layout.fillWidth: true
+                placeholderText: "Nom de la chaîne"
+            }
+
+            TextField {
+                id: channelDescription
+                Layout.fillWidth: true
+                placeholderText: "Description"
+            }
+
+            CheckBox {
+                id: channelPublic
+                text: "Chaîne publique"
+                checked: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 11
+                color: Theme.secondary
+                text: "Les publications dans une chaîne sont réservées aux administrateurs."
+            }
+        }
+
+        onOpened: {
+            channelName.text = ""
+            channelDescription.text = ""
+            channelPublic.checked = true
+        }
+
+        onAccepted: {
+            if (channelName.text.trim() === "") {
+                videos.errorMessage = "Le nom de la chaîne est obligatoire."
+                return
+            }
+
+            var id = MockBridge.createChannel(
+                channelName.text.trim(),
+                channelDescription.text.trim(),
+                channelPublic.checked
+            )
+
+            if (id <= 0) {
+                videos.errorMessage = MockBridge.lastError || "Impossible de créer la chaîne."
             }
         }
     }

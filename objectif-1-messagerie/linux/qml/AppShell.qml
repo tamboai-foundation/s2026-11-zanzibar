@@ -2,64 +2,146 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// Cadre de l'application : une barre d'onglets à gauche (Messages, Vidéos, Personnes, Profil) et l'écran actif.
 Rectangle {
     id: shell
+
     color: Theme.bg
     signal logout()
 
     property int tabIndex: 0
-    // Demande d'ouverture d'une conversation avec une personne (bouton « Écrire un message » de l'écran Personnes)
     property string chatWith: ""
+
     readonly property var tabs: [
         { label: "Messages", icon: "💬" },
-        { label: "Vidéos", icon: "▶️" },
-        { label: "Personnes", icon: "👥" },
-        { label: "Profil", icon: "🙂" }
+        { label: "Publications", icon: "▶" },
+        { label: "Communautés", icon: "👥" },
+        { label: "Appels", icon: "📞" }
     ]
 
     RowLayout {
         anchors.fill: parent
         spacing: 0
 
+        // BARRE LATERALE DESKTOP
         Rectangle {
-            Layout.preferredWidth: 84
+            Layout.preferredWidth: 82
             Layout.fillHeight: true
             color: Theme.surface
 
-            Column {
-                anchors.top: parent.top
-                anchors.topMargin: 12
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 6
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.topMargin: 14
+                anchors.bottomMargin: 12
+                spacing: 8
+
+                // Logo
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 52
+                    Layout.preferredHeight: 52
+                    radius: 16
+                    color: Theme.brand
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: "N"
+                        color: "white"
+                        font.pixelSize: 27
+                        font.bold: true
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    Layout.topMargin: 8
+                    Layout.bottomMargin: 8
+                    color: Theme.hairline
+                }
+
+                // Navigation principale
                 Repeater {
                     model: shell.tabs
-                    delegate: Rectangle {
+
+                    delegate: Item {
                         required property int index
                         required property var modelData
-                        readonly property bool on: index === shell.tabIndex
-                        width: 72
-                        height: 58
-                        radius: 12
-                        color: on ? Theme.brand50 : "transparent"
-                        Column {
-                            anchors.centerIn: parent
-                            spacing: 2
-                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: parent.parent.modelData.icon; font.pixelSize: 22 }
-                            Label {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: parent.parent.modelData.label
-                                font.pixelSize: 11
-                                font.bold: true
-                                color: parent.parent.on ? Theme.brand : Theme.secondary
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 70
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 62
+                            height: 62
+                            radius: 15
+                            color: shell.tabIndex === index
+                                   ? Theme.brand50
+                                   : "transparent"
+
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: 5
+
+                                Label {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: modelData.icon
+                                    font.pixelSize: 23
+                                }
+
+                                Label {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: modelData.label === "Publications"
+                                          ? "Actus"
+                                          : modelData.label
+                                    font.pixelSize: 9
+                                    color: shell.tabIndex === index
+                                           ? Theme.brand
+                                           : Theme.secondary
+                                }
+                            }
+
+                            Rectangle {
+                                width: 3
+                                height: 34
+                                radius: 3
+                                color: Theme.brand
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: shell.tabIndex === index
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: shell.tabIndex = index
                             }
                         }
-                        MouseArea { anchors.fill: parent; onClicked: shell.tabIndex = parent.index }
                     }
+                }
+
+                Item {
+                    Layout.fillHeight: true
+                }
+
+                // Menu secondaire
+                ToolButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 58
+                    Layout.preferredHeight: 54
+                    text: "⋮"
+                    font.pixelSize: 27
+                    onClicked: auxiliaryMenu.open()
                 }
             }
         }
 
+        Rectangle {
+            Layout.preferredWidth: 1
+            Layout.fillHeight: true
+            color: Theme.hairline
+        }
+
+        // CONTENU DES SECTIONS
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -70,14 +152,46 @@ Rectangle {
                 onChatOpened: shell.chatWith = ""
                 onLogout: shell.logout()
             }
+
             VideosScreen {}
+
+            CommunitiesScreen {}
+
+            CallsScreen {}
+
             PeopleScreen {
-                onWrite: function (name) {
+                onWrite: function(name) {
                     shell.chatWith = name
                     shell.tabIndex = 0
                 }
             }
-            ProfileScreen { onLogout: shell.logout() }
+
+            ProfileScreen {
+                onLogout: shell.logout()
+            }
+        }
+    }
+
+    Menu {
+        id: auxiliaryMenu
+        x: 82
+        y: shell.height - implicitHeight - 12
+
+        MenuItem {
+            text: "Personnes"
+            onTriggered: shell.tabIndex = 4
+        }
+
+        MenuItem {
+            text: "Mon profil"
+            onTriggered: shell.tabIndex = 5
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: "Déconnexion"
+            onTriggered: shell.logout()
         }
     }
 }

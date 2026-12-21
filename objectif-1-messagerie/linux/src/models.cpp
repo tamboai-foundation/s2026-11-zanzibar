@@ -163,6 +163,90 @@ bool ensureMediaColumn(
 }
 
 
+
+bool ensureColumn(
+    QSqlDatabase &database,
+    const QString &tableName,
+    const QString &columnName,
+    const QString &sqlType,
+    QString *errorMessage)
+{
+    QSqlQuery tableCheck(database);
+    tableCheck.prepare(
+        "SELECT 1 FROM sqlite_master "
+        "WHERE type = 'table' AND name = :name"
+    );
+    tableCheck.bindValue(":name", tableName);
+
+    if (!tableCheck.exec()) {
+        *errorMessage = tableCheck.lastError().text();
+        return false;
+    }
+
+    if (!tableCheck.next())
+        return true;
+
+    QSqlQuery columns(database);
+    if (!columns.exec(QString("PRAGMA table_info(\"%1\")").arg(tableName))) {
+        *errorMessage = columns.lastError().text();
+        return false;
+    }
+
+    while (columns.next()) {
+        if (columns.value(1).toString() == columnName)
+            return true;
+    }
+
+    // sqlType provient uniquement des déclarations internes ci-dessous.
+    const QString sql = QString(
+        "ALTER TABLE \"%1\" ADD COLUMN \"%2\" %3"
+    ).arg(tableName, columnName, sqlType);
+
+    QSqlQuery alter(database);
+    if (!alter.exec(sql)) {
+        *errorMessage = alter.lastError().text();
+        return false;
+    }
+
+    qInfo().noquote()
+        << "[NGoma] Colonne ajoutée :"
+        << tableName + "." + columnName;
+
+    return true;
+}
+
+bool migrateConversationColumns(
+    QSqlDatabase &database,
+    QString *errorMessage)
+{
+    const struct Column {
+        const char *table;
+        const char *name;
+        const char *type;
+    } columns[] = {
+        {"ngoma_models_Conversation", "type", "TEXT"},
+        {"ngoma_models_Conversation", "description", "TEXT"},
+        {"ngoma_models_Conversation", "createdBy", "INTEGER"},
+        {"ngoma_models_Conversation", "inviteCode", "TEXT"},
+        {"ngoma_models_Conversation", "isPublic", "INTEGER DEFAULT 0"},
+        {"ngoma_models_Conversation", "onlyAdminsCanPost", "INTEGER DEFAULT 0"},
+        {"ngoma_models_ConversationMember", "role", "TEXT DEFAULT 'member'"}
+    };
+
+    for (const auto &column : columns) {
+        if (!ensureColumn(
+                database,
+                QString::fromLatin1(column.table),
+                QString::fromLatin1(column.name),
+                QString::fromLatin1(column.type),
+                errorMessage)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool migrateMediaRelationColumns(
     const QString &dbPath,
     QString *errorMessage)
@@ -194,6 +278,13 @@ bool migrateMediaRelationColumns(
                     database,
                     "ngoma_models_Post",
                     "media",
+                    errorMessage
+                );
+            }
+
+            if (success) {
+                success = migrateConversationColumns(
+                    database,
                     errorMessage
                 );
             }

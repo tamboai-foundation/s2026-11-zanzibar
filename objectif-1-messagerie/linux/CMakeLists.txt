@@ -20,6 +20,8 @@ qt_add_qml_module(appNGoma
     URI ai.tambo.foundation.ngoma
     VERSION 1.0
     QML_FILES
+        qml/CallsScreen.qml
+        qml/CommunitiesScreen.qml
         qml/Main.qml
         qml/Theme.qml
         qml/MockBridge.qml
@@ -40,8 +42,7 @@ qt_add_qml_module(appNGoma
         src/viewmodels.hpp
         src/publications/publications_models.hpp
         src/publications/publications_models.cpp
-        src/MessagingBridge.hpp
-)
+    )
 
 # TModeler C++ via FetchContent (même schéma que cpp/tests/qtcreator)
 include(FetchContent)
@@ -83,6 +84,10 @@ set_target_properties(ngoma_tmodeler_tmsdeep_patch
 qt_add_resources(appNGoma "icon" PREFIX "/" FILES ngoma.png)
 
 target_include_directories(appNGoma PRIVATE src)
+target_sources(appNGoma PRIVATE
+    src/MessagingBridge.cpp
+)
+
 target_sources(appNGoma PRIVATE
     src/media/MediaStorage.hpp
     src/media/MediaStorage.cpp

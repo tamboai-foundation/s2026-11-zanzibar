@@ -27,8 +27,7 @@ int main(int argc, char *argv[])
     initTModeler();
 
     // Type encore utilisé par MockBridge.qml pour la messagerie historique.
-    qmlRegisterType<MessagingBridge>(
-        "models", 1, 0, "MessagingBridge");
+
 
     // Bridge C++ de gestion des publications et interactions.
     // Il est exposé comme propriété de contexte pour être accessible en QML
@@ -38,6 +37,14 @@ int main(int argc, char *argv[])
     // AJOUT : pont des comptes. Il est créé après initTModeler() car il lit et
     // écrit les modèles User et Profile.
     AccountBridge accountBridge;
+    MessagingBridge messagingBridge;
+
+    QObject::connect(&accountBridge,
+                     &AccountBridge::currentUserChanged,
+                     &messagingBridge,
+                     &MessagingBridge::setCurrentUserId);
+
+    messagingBridge.setCurrentUserId(accountBridge.currentUserId());
 
     // AJOUT : à la connexion ou à la déconnexion, le module Publications est
     // prévenu. C'est ce qui définit "l'utilisateur courant" des publications.
@@ -51,6 +58,10 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(
         QStringLiteral("PublicationsBridge"),
         &publicationsBridge);
+
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("MessagingBridge"),
+        &messagingBridge);
 
     QObject::connect(
         &engine,

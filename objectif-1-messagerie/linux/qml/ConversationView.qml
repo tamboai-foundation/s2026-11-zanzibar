@@ -51,6 +51,24 @@ Rectangle {
                         MenuItem { text: view.conv && view.conv.pinned ? "Désépingler" : "Épingler"; onTriggered: MockBridge.setPinned(view.conversationId, !view.conv.pinned) }
                         MenuItem { text: view.conv && view.conv.muted ? "Réactiver les notifications" : "Mettre en sourdine"; onTriggered: MockBridge.setMuted(view.conversationId, !view.conv.muted) }
                         MenuItem { text: view.conv && view.conv.archived ? "Désarchiver" : "Archiver"; onTriggered: MockBridge.setArchived(view.conversationId, !view.conv.archived) }
+                        MenuSeparator {}
+                        MenuItem {
+                            text: "Marquer comme lue"
+                            enabled: view.conv && view.conv.unread > 0
+                            onTriggered: {
+                                MockBridge.markRead(view.conversationId)
+                                MockBridge.reload()
+                            }
+                        }
+                        MenuItem {
+                            text: "Marquer comme non lue"
+                            onTriggered: MockBridge.markUnread(view.conversationId)
+                        }
+                        MenuSeparator {}
+                        MenuItem {
+                            text: "Actualiser"
+                            onTriggered: MockBridge.refreshConversation(view.conversationId)
+                        }
                     }
                 }
             }
