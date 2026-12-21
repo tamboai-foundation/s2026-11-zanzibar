@@ -83,7 +83,10 @@ set_target_properties(ngoma_tmodeler_tmsdeep_patch
 qt_add_resources(appNGoma "icon" PREFIX "/" FILES ngoma.png)
 
 target_include_directories(appNGoma PRIVATE src)
-
+target_sources(appNGoma PRIVATE
+    src/media/MediaStorage.hpp
+    src/media/MediaStorage.cpp
+)
 set_target_properties(appNGoma PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
@@ -132,7 +135,8 @@ if(BUILD_TESTING)
 
         src/models.h
         src/models.cpp
-
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
         src/publications/publications_models.hpp
         src/publications/publications_models.cpp
 

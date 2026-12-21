@@ -18,6 +18,7 @@
 
 TM_MANAGER(Note)
 TM_MANAGER(User)
+TM_MANAGER(Media)
 TM_MANAGER(Profile)
 TM_MANAGER(Conversation)
 TM_MANAGER(ConversationMember)
@@ -25,15 +26,14 @@ TM_MANAGER(Message)
 
 
 // ============================================================
-// INITIALISATION DES INDEX D'INTERACTIONS
+// INITIALISATION DES INDEX ET MIGRATIONS SQLITE
 // ============================================================
 
 namespace {
 
 bool createInteractionIndexes(
     const QString &dbPath,
-    QString *errorMessage
-)
+    QString *errorMessage)
 {
     const QString connectionName =
         QStringLiteral("ngoma-index-bootstrap");
@@ -41,7 +41,6 @@ bool createInteractionIndexes(
     bool success = true;
 
     {
-        // Connexion à la même base SQLite que TModeler.
         QSqlDatabase database =
             QSqlDatabase::addDatabase("QSQLITE", connectionName);
 
@@ -50,37 +49,40 @@ bool createInteractionIndexes(
         if (!database.open()) {
             success = false;
             *errorMessage = database.lastError().text();
-        }
-        else {
+        } else {
             const QStringList statements = {
-
-                // Un utilisateur ne peut liker une publication
-                // qu'une seule fois.
+                R"(
+                    CREATE UNIQUE INDEX IF NOT EXISTS ux_profile_user
+                    ON ngoma_models_Profile(user);
+                  )",
+                R"(
+                    CREATE UNIQUE INDEX IF NOT EXISTS ux_conversation_member_user
+                    ON ngoma_models_ConversationMember(conversation, user);
+                  )",
                 R"(
                     CREATE UNIQUE INDEX IF NOT EXISTS
                     ux_postlike_post_user
                     ON ngoma_models_PostLike(post, user)
                 )",
-
-                // Un utilisateur ne peut liker un commentaire
-                // qu'une seule fois.
                 R"(
                     CREATE UNIQUE INDEX IF NOT EXISTS
                     ux_commentlike_comment_user
                     ON ngoma_models_CommentLike(comment, user)
                 )",
-
-                // Un utilisateur ne peut avoir qu'une réaction
-                // par message.
                 R"(
                     CREATE UNIQUE INDEX IF NOT EXISTS
                     ux_reaction_message_author
                     ON ngoma_models_Reaction(message, author)
+                )",
+                R"(
+                    CREATE UNIQUE INDEX IF NOT EXISTS
+                    ux_user_email_nonempty
+                    ON ngoma_models_User(LOWER(TRIM(email)))
+                    WHERE email IS NOT NULL AND TRIM(email) <> ''
                 )"
             };
 
             for (const QString &sql : statements) {
-
                 QSqlQuery query(database);
 
                 if (!query.exec(sql)) {
@@ -90,7 +92,6 @@ bool createInteractionIndexes(
                     qCritical().noquote()
                         << "[NGoma] Erreur création index :"
                         << *errorMessage;
-
                     break;
                 }
             }
@@ -99,10 +100,109 @@ bool createInteractionIndexes(
         }
     }
 
-    // Les objets QSqlDatabase et QSqlQuery sont détruits
-    // avant la suppression de la connexion nommée.
     QSqlDatabase::removeDatabase(connectionName);
+    return success;
+}
 
+
+bool ensureMediaColumn(
+    QSqlDatabase &database,
+    const QString &tableName,
+    const QString &columnName,
+    QString *errorMessage)
+{
+    QSqlQuery tableCheck(database);
+
+    tableCheck.prepare(
+        "SELECT 1 FROM sqlite_master "
+        "WHERE type = 'table' AND name = :name"
+    );
+    tableCheck.bindValue(":name", tableName);
+
+    if (!tableCheck.exec()) {
+        *errorMessage = tableCheck.lastError().text();
+        return false;
+    }
+
+    // Une nouvelle installation créera directement les colonnes
+    // à partir des modèles TModeler.
+    if (!tableCheck.next()) {
+        return true;
+    }
+
+    QSqlQuery columns(database);
+
+    if (!columns.exec(
+            QString("PRAGMA table_info(\"%1\")").arg(tableName))) {
+        *errorMessage = columns.lastError().text();
+        return false;
+    }
+
+    while (columns.next()) {
+        if (columns.value(1).toString() == columnName) {
+            return true;
+        }
+    }
+
+    const QString sql = QString(
+        "ALTER TABLE \"%1\" ADD COLUMN \"%2\" INTEGER"
+    ).arg(tableName, columnName);
+
+    QSqlQuery alter(database);
+
+    if (!alter.exec(sql)) {
+        *errorMessage = alter.lastError().text();
+        return false;
+    }
+
+    qInfo().noquote()
+        << "[NGoma] Colonne ajoutée :"
+        << tableName + "." + columnName;
+
+    return true;
+}
+
+
+bool migrateMediaRelationColumns(
+    const QString &dbPath,
+    QString *errorMessage)
+{
+    const QString connectionName =
+        QStringLiteral("ngoma-media-migration");
+
+    bool success = true;
+
+    {
+        QSqlDatabase database =
+            QSqlDatabase::addDatabase("QSQLITE", connectionName);
+
+        database.setDatabaseName(dbPath);
+
+        if (!database.open()) {
+            *errorMessage = database.lastError().text();
+            success = false;
+        } else {
+            success = ensureMediaColumn(
+                database,
+                "ngoma_models_Profile",
+                "avatarMedia",
+                errorMessage
+            );
+
+            if (success) {
+                success = ensureMediaColumn(
+                    database,
+                    "ngoma_models_Post",
+                    "media",
+                    errorMessage
+                );
+            }
+
+            database.close();
+        }
+    }
+
+    QSqlDatabase::removeDatabase(connectionName);
     return success;
 }
 
@@ -151,7 +251,16 @@ void initTModeler(const QString &databasePath)
 
     // 3. Synchroniser l'initialisation du schéma
     // --------------------------------------------------------
+    QString migrationError;
 
+if (!migrateMediaRelationColumns(dbPath, &migrationError)) {
+    qFatal(
+        "[NGoma] Migration des relations Media impossible : %s",
+        qPrintable(migrationError)
+    );
+}
+
+qInfo() << "[NGoma] Migration des relations Media vérifiée.";
     QSemaphore schemaReady;
 
     TModeler::start()
@@ -160,6 +269,7 @@ void initTModeler(const QString &databasePath)
 
             // Module 1 : Utilisateurs et profils
             (void)User::tms.fieldsKeys();
+            (void)Media::tms.fieldsKeys();
             (void)Profile::tms.fieldsKeys();
 
             // Module 2 : Conversations et messages

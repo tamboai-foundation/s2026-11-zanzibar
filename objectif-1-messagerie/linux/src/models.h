@@ -48,15 +48,33 @@ class User : public TModel<User> {
     TimeField createdAt;
     BoolField active;
 };
+// ============================================================
+// ENTITE : MEDIAS (AVATARS, IMAGES, VIDEOS)
+// ============================================================
 
+class Media : public TModel<Media> {
+    NGOMA_SCHEMA(Media, "ngoma.models",
+              TF(owner), TF(fileName), TF(storagePath),
+              TF(mimeType), TF(mediaType), TF(sizeBytes),
+              TF(createdAt))
+
+    ModelField<User> owner;
+    TextField fileName;
+    TextField storagePath;
+    TextField mimeType;
+    TextField mediaType;
+    IntField sizeBytes;
+    TimeField createdAt;
+};
 class Profile : public TModel<Profile> {
     NGOMA_SCHEMA(Profile, "ngoma.models",
               TF(user), TF(displayName), TF(bio), TF(avatar),
-              TF(location), TF(visibility), TF(updatedAt))
+              TF(avatarMedia), TF(location), TF(visibility), TF(updatedAt))
     ModelField<User> user;
     TextField displayName;
     TextField bio;
     TextField avatar;
+    ModelField<Media> avatarMedia;
     TextField location;
     TextField visibility;
     TimeField updatedAt;
@@ -109,10 +127,11 @@ class Message : public TModel<Message> {
 class Post : public TModel<Post> {
     NGOMA_SCHEMA(Post, "ngoma.models",
               TF(author), TF(caption), TF(mediaPath),
-              TF(time), TF(edited))
+              TF(time), TF(edited),TF(media))
     ModelField<User> author;
     TextField caption;
     TextField mediaPath;
+    ModelField<Media> media;
     TimeField time;
     BoolField edited;
 };

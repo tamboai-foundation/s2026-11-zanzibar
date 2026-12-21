@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 // Mon profil (M1 SI, module 1) : modifier mon nom et ma description, voir mes vidéos, me déconnecter, supprimer mon compte.
 Rectangle {
@@ -10,6 +11,13 @@ Rectangle {
 
     property bool saved: false
     readonly property var me: MockBridge.user
+    property string selectedAvatarPath: profile.me && profile.me.avatar
+                                    ? profile.me.avatar : ""
+
+onMeChanged: {
+    selectedAvatarPath = profile.me && profile.me.avatar
+                         ? profile.me.avatar : ""
+}
     property var myPosts: []
 
 function refreshMyPosts() {
@@ -54,7 +62,11 @@ Connections {
                     spacing: 10
                     RowLayout {
                         spacing: 14
-                        Avatar { name: profile.me ? profile.me.name : "?"; size: 72 }
+                        Avatar {
+                         name: profile.me ? profile.me.name : "?"
+                           size: 72
+                            imageSource: profile.selectedAvatarPath
+                        }
                         ColumnLayout {
                             Label { font.pixelSize: 24; font.bold: true; text: profile.me ? profile.me.name : "" }
                             Label {
@@ -62,6 +74,10 @@ Connections {
                                 font.pixelSize: 13
                                 text: profile.myPosts.length + " vidéo" + (profile.myPosts.length > 1 ? "s" : "") + " publiée" + (profile.myPosts.length > 1 ? "s" : "")
                             }
+                         Button {
+                              text: "Changer la photo"
+                               onClicked: avatarDialog.open()
+                          }
                         }
                     }
                     Label { text: "Nom"; font.bold: true }
@@ -83,10 +99,17 @@ Connections {
                         palette.button: Theme.brand
                         palette.buttonText: "white"
                         onClicked: {
-                            MockBridge.updateProfile(nameField.text, bioField.text)
-                            profile.saved = true
-                            savedTimer.restart()
-                        }
+                            var success = MockBridge.updateProfile(
+                              nameField.text,
+                                bioField.text,
+                                profile.selectedAvatarPath
+                             )
+
+                              profile.saved = success
+
+                              if (success)
+                              savedTimer.restart()
+                       }
                     }
                     Timer { id: savedTimer; interval: 1500; onTriggered: profile.saved = false }
                 }
@@ -150,4 +173,15 @@ Connections {
         Label { text: "Cette action est définitive." }
         onAccepted: { MockBridge.deleteAccount(); profile.logout() }
     }
+FileDialog {
+    id: avatarDialog
+    title: "Choisir une photo de profil"
+    nameFilters: [
+        "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
+    ]
+
+    onAccepted: {
+        profile.selectedAvatarPath = selectedFile.toString()
+    }
+}
 }

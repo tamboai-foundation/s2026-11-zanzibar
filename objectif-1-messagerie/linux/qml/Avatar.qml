@@ -3,16 +3,32 @@ import QtQuick.Controls.Basic
 
 Rectangle {
     id: avatar
+
     property string name: ""
     property int size: 44
+    property string imageSource: ""
+
     width: size
     height: size
     radius: size / 2
     color: Theme.brand100
+    clip: true
+
+    Image {
+        anchors.fill: parent
+        source: avatar.imageSource
+        visible: avatar.imageSource.length > 0
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        cache: true
+    }
 
     Label {
         anchors.centerIn: parent
-        text: avatar.name.length ? avatar.name.charAt(0).toUpperCase() : "?"
+        visible: avatar.imageSource.length === 0
+        text: avatar.name.length
+              ? avatar.name.charAt(0).toUpperCase()
+              : "?"
         color: Theme.brandDark
         font.bold: true
         font.pixelSize: avatar.size / 2.4

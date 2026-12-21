@@ -74,7 +74,11 @@ Connections {
                             anchors.leftMargin: 16
                             anchors.rightMargin: 16
                             spacing: 12
-                            Avatar { name: modelData.name; size: 44 }
+                            Avatar {
+                              name: modelData.name
+                              size: 44
+                              imageSource: modelData.avatar || ""
+                            }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
@@ -124,7 +128,14 @@ Connections {
                         id: detail
                         anchors.centerIn: parent
                         spacing: 6
-                        Avatar { Layout.alignment: Qt.AlignHCenter; name: people.selectedUser ? people.selectedUser.name : ""; size: 84 }
+                       Avatar {
+                         Layout.alignment: Qt.AlignHCenter
+                         name: people.selectedUser ? people.selectedUser.name : ""
+                         size: 84
+                         imageSource: people.selectedUser
+                                ? people.selectedUser.avatar || ""
+                                : ""
+                       }
                         Label { Layout.alignment: Qt.AlignHCenter; font.pixelSize: 24; font.bold: true; text: people.selectedUser ? people.selectedUser.name : "" }
                         Label {
                             Layout.alignment: Qt.AlignHCenter

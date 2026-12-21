@@ -133,12 +133,27 @@ QtObject {
         return "il y a " + Math.round(s / 86400) + " j"
     }
     function authorName(id) { var u = userById(id); return u ? u.name : "Utilisateur" }
-    function updateProfile(name, bio) {
-            if (!user) return
-            var r = Accounts.updateProfile(name, bio, user.location || "", user.avatar || "",
-                                           user.visibility || "public")
-            lastError = r.ok ? "" : r.error
-            if (r.ok) _setUser(user.id)
+    function updateProfile(name, bio, avatarPath) {
+    if (!user) return false
+
+    var selectedAvatar = avatarPath !== undefined
+                         ? avatarPath
+                         : (user.avatar || "")
+
+    var r = Accounts.updateProfile(
+        name,
+        bio,
+        user.location || "",
+        selectedAvatar,
+        user.visibility || "public"
+    )
+
+    lastError = r.ok ? "" : r.error
+
+    if (r.ok)
+        _setUser(user.id)
+
+    return r.ok
         }
     // Désactivation du compte (suppression logique) : il disparaît des recherches.
        function deleteAccount() {

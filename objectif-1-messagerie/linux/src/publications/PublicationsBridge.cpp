@@ -1,6 +1,9 @@
 #include "PublicationsBridge.hpp"
 #include "../models.h"
+#include "../media/MediaStorage.hpp"
 
+#include <QFile>
+#include <QUrl>
 #include <QSet>
 
 #include <algorithm>
@@ -150,7 +153,6 @@ void PublicationsBridge::setCurrentUserId(int userId)
 // ============================================================
 // SERIALISATION
 // ============================================================
-
 QVariantMap PublicationsBridge::serializePost(Post &post)
 {
     const int id = post.key().get();
@@ -166,27 +168,50 @@ QVariantMap PublicationsBridge::serializePost(Post &post)
     result["author"] = userDisplayName(authorId);
     result["caption"] = safeText(post.caption);
 
-const QString media = safeText(post.mediaPath);
+    // Chemin historique pour compatibilité.
+    QString media = safeText(post.mediaPath);
 
-result["mediaPath"] = media;
-result["media"] = media;
+    int mediaId = 0;
+    QString mimeType;
+    QString mediaType;
 
-result["time"] = safeText(post.time);
+    // La relation Media est facultative.
+    try {
+        mediaId = post.media.ref();
+    } catch (const std::bad_any_cast &) {
+        mediaId = 0;
+    }
+
+    if (mediaId > 0) {
+        Media storedMedia = Media::tms.getByKey(mediaId);
+
+        if (!storedMedia.isNull()) {
+            const QString storedPath = safeText(storedMedia.storagePath);
+
+            if (!storedPath.isEmpty())
+                media = storedPath;
+
+            mimeType = safeText(storedMedia.mimeType);
+            mediaType = safeText(storedMedia.mediaType);
+        }
+    }
+
+    result["mediaPath"] = media;
+    result["media"] = media;
+    result["mediaId"] = mediaId;
+    result["mimeType"] = mimeType;
+    result["mediaType"] = mediaType;
+
+    // Date et état de modification.
+    result["time"] = safeText(post.time);
     result["edited"] = post.edited.get();
 
     result["likeCount"] = likeCount(id);
-    result["likes"] = likeCount(id);
     result["commentCount"] = commentCount(id);
-    result["comments"] = commentCount(id);
-
-    const bool liked = likedByCurrentUser(id);
-
-    result["liked"] = liked;
-    result["likedByMe"] = liked;
+    result["likedByMe"] = likedByCurrentUser(id);
 
     return result;
 }
-
 QVariantMap PublicationsBridge::serializeComment(Comment &comment)
 {
     const int id = comment.key().get();
@@ -281,46 +306,87 @@ QVariantMap PublicationsBridge::postById(int postId)
 // ============================================================
 // PUBLICATIONS : CREATION
 // ============================================================
-
 bool PublicationsBridge::publishPost(
     const QString &caption,
     const QString &mediaPath)
 {
     clearError();
 
-    if (!requireAuthenticatedUser()) {
+    if (!requireAuthenticatedUser())
         return false;
-    }
 
-    if (caption.trimmed().isEmpty() &&
-        mediaPath.trimmed().isEmpty()) {
-        setError(QStringLiteral("Une publication doit contenir du texte ou un média."));
+    if (caption.trimmed().isEmpty() && mediaPath.trimmed().isEmpty()) {
+        setError(QStringLiteral(
+            "Une publication doit contenir du texte ou un média."));
         return false;
     }
 
     User author = User::tms.getByKey(m_currentUserId);
 
+    if (author.isNull()) {
+        setError(QStringLiteral("Auteur introuvable."));
+        return false;
+    }
+
     Post post;
+    Media createdMedia;
+    bool mediaCreated = false;
 
     post.author = author;
     post.caption = caption.trimmed().toStdString();
-    post.mediaPath = mediaPath.trimmed().toStdString();
     post.time = std::chrono::system_clock::now();
     post.edited = false;
 
+    if (!mediaPath.trimmed().isEmpty()) {
+        Ngoma::MediaStorage::StoredMedia stored;
+        QString storageError;
+
+        if (!Ngoma::MediaStorage::storeFile(
+                mediaPath,
+                m_currentUserId,
+                false,
+                stored,
+                storageError)) {
+            setError(storageError);
+            return false;
+        }
+
+        createdMedia.owner = author;
+        createdMedia.fileName = stored.fileName.toStdString();
+        createdMedia.storagePath = stored.storageUrl.toStdString();
+        createdMedia.mimeType = stored.mimeType.toStdString();
+        createdMedia.mediaType = stored.mediaType.toStdString();
+        createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
+        createdMedia.createdAt = std::chrono::system_clock::now();
+
+        if (!createdMedia.create()) {
+            setError(QStringLiteral("Impossible de créer le média."));
+            return false;
+        }
+
+        mediaCreated = true;
+
+        post.media = createdMedia;
+
+        // Compatibilité avec les anciennes versions de NGoma.
+        post.mediaPath = stored.storageUrl.toStdString();
+    }
+
     if (!post.create()) {
-        setError(QStringLiteral("Échec de la création de la publication."));
+        if (mediaCreated)
+            createdMedia.del();
+
+        setError(QStringLiteral(
+            "Échec de la création de la publication."));
         return false;
     }
 
     emit postsChanged();
     return true;
 }
-
 // ============================================================
 // PUBLICATIONS : MODIFICATION
 // ============================================================
-
 bool PublicationsBridge::editPost(
     int postId,
     const QString &caption,
@@ -328,9 +394,8 @@ bool PublicationsBridge::editPost(
 {
     clearError();
 
-    if (!requireAuthenticatedUser()) {
+    if (!requireAuthenticatedUser())
         return false;
-    }
 
     Post post = Post::tms.getByKey(postId);
 
@@ -340,7 +405,8 @@ bool PublicationsBridge::editPost(
     }
 
     if (post.author.ref() != m_currentUserId) {
-        setError(QStringLiteral("Seul l'auteur peut modifier cette publication."));
+        setError(QStringLiteral(
+            "Seul l'auteur peut modifier cette publication."));
         return false;
     }
 
@@ -350,12 +416,74 @@ bool PublicationsBridge::editPost(
         return false;
     }
 
+    // Lecture sécurisée de la relation facultative.
+    int currentMediaId = 0;
+
+    try {
+        currentMediaId = post.media.ref();
+    } catch (const std::bad_any_cast &) {
+        currentMediaId = 0;
+    }
+
+    const QString oldPath = safeText(post.mediaPath);
+    const QString requestedPath = mediaPath.trimmed();
+
+    Media createdMedia;
+    bool mediaCreated = false;
+
+    // Créer un nouveau média uniquement si nécessaire.
+    if (!requestedPath.isEmpty() &&
+        (requestedPath != oldPath || currentMediaId <= 0)) {
+
+        Ngoma::MediaStorage::StoredMedia stored;
+        QString storageError;
+
+        if (!Ngoma::MediaStorage::storeFile(
+                requestedPath,
+                m_currentUserId,
+                false,
+                stored,
+                storageError)) {
+            setError(storageError);
+            return false;
+        }
+
+        User author = User::tms.getByKey(m_currentUserId);
+
+        if (author.isNull()) {
+            setError(QStringLiteral("Auteur introuvable."));
+            return false;
+        }
+
+        createdMedia.owner = author;
+        createdMedia.fileName = stored.fileName.toStdString();
+        createdMedia.storagePath = stored.storageUrl.toStdString();
+        createdMedia.mimeType = stored.mimeType.toStdString();
+        createdMedia.mediaType = stored.mediaType.toStdString();
+        createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
+        createdMedia.createdAt = std::chrono::system_clock::now();
+
+        if (!createdMedia.create()) {
+            setError(QStringLiteral("Impossible de créer le média."));
+            return false;
+        }
+
+        mediaCreated = true;
+
+        post.media = createdMedia;
+        post.mediaPath = stored.storageUrl.toStdString();
+    }
+
     post.caption = caption.trimmed().toStdString();
-    post.mediaPath = mediaPath.trimmed().toStdString();
     post.time = std::chrono::system_clock::now();
     post.edited = true;
 
     if (!post.update()) {
+        // Supprimer la ligne Media créée, mais conserver le fichier :
+        // il peut être déjà utilisé ou réutilisé ailleurs.
+        if (mediaCreated)
+            createdMedia.del();
+
         setError(QStringLiteral("Échec de la modification."));
         return false;
     }
