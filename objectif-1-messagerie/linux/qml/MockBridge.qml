@@ -15,6 +15,7 @@ QtObject {
         var p = Accounts.getProfile(id)
         user = (p && p.id !== undefined) ? p : null
         refreshDirectory()
+        reload()
         return user
     }
     function refreshDirectory() { directory = Accounts.searchUsers("") }
@@ -37,11 +38,16 @@ QtObject {
         return r.ok ? _setUser(r.userId) : null
     }
 
-    function logout() { Accounts.logout(); user = null }
+    function logout() {
+        Accounts.logout()
+        user = null
+        conversations = []
+        messages = []
+    }
 
     // --- Messagerie persistée dans SQLite ---
     readonly property int me: user ? user.id : 0
-    property MessagingBridge db: MessagingBridge {}
+    property var db: MessagingBridge
     property var conversations: []
     property var messages: []
 
@@ -66,13 +72,17 @@ QtObject {
         messages = db.loadMessages()
     }
 
-    property var _pendingReplies: []
-
     function send(conversationId, text, replyToId) {
-        _add(conversationId, me, text, replyToId)
-        _pendingReplies = _pendingReplies.concat([conversationId])
-        peerTimer.restart()
+        var me = db.currentUserId
+        if (!me || me <= 0) {
+            console.error("Impossible d'envoyer : aucun utilisateur connecté.")
+            return
+        }
+
+        _add(conversationId, me, text.trim(), replyToId || 0)
+        reload()
     }
+
 
     function edit(id, text) {
         db.editMessage(id, text)
@@ -94,6 +104,16 @@ QtObject {
         conversations = db.loadConversations()
     }
 
+    function markUnread(id) {
+        db.markUnread(id)
+        conversations = db.loadConversations()
+    }
+
+    function refreshConversation(id) {
+        // Recharge les données persistées depuis TModeler.
+        reload()
+    }
+
     function setPinned(id, v) {
         db.setConvFlag(id, "pinned", v)
         conversations = db.loadConversations()
@@ -111,8 +131,68 @@ QtObject {
 
     function createConversation(title) {
         var id = db.createConversation(title)
-        conversations = db.loadConversations()
+        reload()
         return id
+    }
+
+    function createGroup(name, description, memberIds) {
+        var id = db.createGroup(name, description, memberIds)
+        lastError = db.lastError
+        reload()
+        return id
+    }
+
+    function createChannel(name, description, isPublic) {
+        var id = db.createChannel(name, description, isPublic)
+        lastError = db.lastError
+        reload()
+        return id
+    }
+
+    function groupMembers(id) {
+        return db.groupMembers(id)
+    }
+
+    function addConversationMember(id, userId) {
+        var ok = db.addConversationMember(id, userId)
+        lastError = db.lastError
+        reload()
+        return ok
+    }
+
+    function removeConversationMember(id, userId) {
+        var ok = db.removeConversationMember(id, userId)
+        lastError = db.lastError
+        reload()
+        return ok
+    }
+
+    function setMemberRole(id, userId, role) {
+        var ok = db.setMemberRole(id, userId, role)
+        lastError = db.lastError
+        reload()
+        return ok
+    }
+
+    function leaveConversation(id) {
+        var ok = db.leaveConversation(id)
+        lastError = db.lastError
+        reload()
+        return ok
+    }
+
+    function joinByInvite(code) {
+        var id = db.joinByInvite(code)
+        lastError = db.lastError
+        reload()
+        return id
+    }
+
+    function updateConversationInfo(id, name, description, adminsOnly) {
+        var ok = db.updateConversationInfo(id, name, description, adminsOnly)
+        lastError = db.lastError
+        reload()
+        return ok
     }
 
     // --- Gestion des utilisateurs (M1 SI, module 1) ---
@@ -216,16 +296,9 @@ QtObject {
     function removeComment(id) { _patchComment(id, function (c) { return Object.assign({}, c, { text: "", deleted: true }) }) }
     function toggleCommentLike(id) { _patchComment(id, function (c) { return Object.assign({}, c, { likes: _toggle(c.likes, me) }) }) }
 
-    property Timer peerTimer: Timer {
-        interval: 1500
-        onTriggered: {
-            var ids = bridge._pendingReplies
-            bridge._pendingReplies = []
-            ids.forEach(function (cid) {
-                bridge._add(cid, 2, "Bien reçu 👍", 0)
-                bridge.db.incrementUnread(cid)
-            })
-            bridge.conversations = bridge.db.loadConversations()
-        }
+
+    function deleteConversation(conversationId) {
+        return MessagingBridge.deleteConversation(conversationId)
     }
+
 }

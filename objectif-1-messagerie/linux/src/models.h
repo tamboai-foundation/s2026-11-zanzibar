@@ -86,17 +86,27 @@ class Profile : public TModel<Profile> {
 
 class Conversation : public TModel<Conversation> {
     NGOMA_SCHEMA(Conversation, "ngoma.models",
-              TF(title), TF(createdAt), TF(updatedAt))
+              TF(title), TF(createdAt), TF(updatedAt),
+              TF(type), TF(description), TF(createdBy),
+              TF(inviteCode), TF(isPublic), TF(onlyAdminsCanPost))
     TextField title;
     TimeField createdAt;
     TimeField updatedAt;
+
+    // direct, group ou channel
+    TextField type;
+    TextField description;
+    ModelField<User> createdBy;
+    TextField inviteCode;
+    BoolField isPublic;
+    BoolField onlyAdminsCanPost;
 };
 
 class ConversationMember : public TModel<ConversationMember> {
     NGOMA_SCHEMA(ConversationMember, "ngoma.models",
               TF(conversation), TF(user), TF(joinedAt),
               TF(lastReadAt), TF(unread), TF(pinned),
-              TF(muted), TF(archived))
+              TF(muted), TF(archived), TF(role))
     ModelField<Conversation> conversation;
     ModelField<User> user;
     TimeField joinedAt;
@@ -105,6 +115,7 @@ class ConversationMember : public TModel<ConversationMember> {
     BoolField pinned;
     BoolField muted;
     BoolField archived;
+    TextField role; // owner, admin ou member
 };
 
 class Message : public TModel<Message> {
