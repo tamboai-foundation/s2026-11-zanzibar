@@ -1,6 +1,9 @@
 #include "AccountBridge.hpp"
 #include "../models.h"
+#include "../media/MediaStorage.hpp"
 
+#include <QFile>
+#include <QUrl>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QHash>
@@ -15,6 +18,7 @@ namespace {
 
 struct ProfileInfo {
     QString displayName, bio, avatar, location, visibility;
+    int avatarMediaId = 0;
 };
 
 // Lit un champ texte ou date (même fonction que dans PublicationsBridge).
@@ -275,6 +279,7 @@ QVariantMap AccountBridge::getProfile(int userId)
     m["isOwner"] = isOwner;
     m["name"] = info.displayName;
     m["avatar"] = info.avatar;
+    m["avatarMediaId"] = info.avatarMediaId;
     m["joinedAt"] = toMs(created);
     m["joinedAtText"] = created;  // texte brut, pour vérifier le format de date
     m["bio"] = (isOwner || isPublic) ? info.bio : QString();
@@ -291,28 +296,95 @@ QVariantMap AccountBridge::getProfile(int userId)
 // ---------- Modification du profil ----------
 // Pas de paramètre userId : on modifie TOUJOURS le profil de la personne
 // connectée, donc personne ne peut modifier celui d'un autre.
-QVariantMap AccountBridge::updateProfile(const QString &displayName, const QString &bio,
-                                         const QString &location, const QString &avatar,
-                                         const QString &visibility)
+QVariantMap AccountBridge::updateProfile(
+    const QString &displayName,
+    const QString &bio,
+    const QString &location,
+    const QString &avatar,
+    const QString &visibility)
 {
-    if (m_currentUserId <= 0) return fail("Vous devez être connecté.");
-    if (displayName.trimmed().isEmpty()) return fail("Le nom affiché est obligatoire.");
-    if (visibility != "public" && visibility != "private") return fail("Visibilité invalide.");
+    if (m_currentUserId <= 0)
+        return fail("Vous devez être connecté.");
+
+    if (displayName.trimmed().isEmpty())
+        return fail("Le nom affiché est obligatoire.");
+
+    if (visibility != "public" && visibility != "private")
+        return fail("Visibilité invalide.");
 
     const int profileId = findProfileId(m_currentUserId);
-    if (profileId <= 0) return fail("Profil introuvable.");
+
+    if (profileId <= 0)
+        return fail("Profil introuvable.");
 
     Profile profile = Profile::tms.getByKey(profileId);
+    User owner = User::tms.getByKey(m_currentUserId);
+
+    if (profile.isNull() || owner.isNull())
+        return fail("Profil ou utilisateur introuvable.");
+
+    const QString requestedAvatar = avatar.trimmed();
+    const QString currentAvatar = safeText(profile.avatar);
+
+    Media createdMedia;
+    bool newMediaCreated = false;
+    QString newStoredUrl;
+
+    // Créer un Media si le chemin change ou si l'ancien
+    // avatar n'a pas encore de relation Media.
+    if (!requestedAvatar.isEmpty() &&
+        (requestedAvatar != currentAvatar ||
+         profile.avatarMedia.ref() <= 0)) {
+
+        Ngoma::MediaStorage::StoredMedia stored;
+        QString storageError;
+
+        if (!Ngoma::MediaStorage::storeFile(
+                requestedAvatar,
+                m_currentUserId,
+                true,
+                stored,
+                storageError)) {
+            return fail(storageError);
+        }
+
+        createdMedia.owner = owner;
+        createdMedia.fileName = stored.fileName.toStdString();
+        createdMedia.storagePath = stored.storageUrl.toStdString();
+        createdMedia.mimeType = stored.mimeType.toStdString();
+        createdMedia.mediaType = stored.mediaType.toStdString();
+        createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
+        createdMedia.createdAt = std::chrono::system_clock::now();
+
+        if (!createdMedia.create()) {
+            QFile::remove(QUrl(stored.storageUrl).toLocalFile());
+            return fail("Impossible de créer le média.");
+        }
+
+        profile.avatarMedia = createdMedia;
+        profile.avatar = stored.storageUrl.toStdString();
+
+        newStoredUrl = stored.storageUrl;
+        newMediaCreated = true;
+    }
+
     profile.displayName = displayName.trimmed().toStdString();
     profile.bio = bio.toStdString();
     profile.location = location.toStdString();
-    profile.avatar = avatar.toStdString();
     profile.visibility = visibility.toStdString();
     profile.updatedAt = std::chrono::system_clock::now();
-    if (!profile.update()) return fail("Modification impossible.");
+
+    if (!profile.update()) {
+        if (newMediaCreated) {
+            createdMedia.del();
+            QFile::remove(QUrl(newStoredUrl).toLocalFile());
+        }
+
+        return fail("Modification du profil impossible.");
+    }
+
     return ok();
 }
-
 // ---------- Recherche d'utilisateurs ----------
 // Texte vide = tous les comptes actifs (sert aussi d'annuaire pour afficher
 // le nom d'un auteur à partir de son identifiant).
@@ -339,6 +411,7 @@ QVariantList AccountBridge::searchUsers(const QString &text)
         m["name"] = shown;
         m["bio"] = visible ? info.bio : QString();
         m["avatar"] = info.avatar;
+        m["avatarMediaId"] = info.avatarMediaId;
         m["joinedAt"] = toMs(safeText(user.createdAt));
         list.append(m);
     }
