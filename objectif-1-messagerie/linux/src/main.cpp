@@ -8,6 +8,7 @@
 
 #include "MessagingBridge.hpp"
 #include "publications/PublicationsBridge.hpp"
+#include "accounts/AccountBridge.hpp"   // AJOUT
 #include "models.h"
 
 int main(int argc, char *argv[])
@@ -34,6 +35,18 @@ int main(int argc, char *argv[])
     // sous le nom PublicationsBridge.
     PublicationsBridge publicationsBridge;
 
+    // AJOUT : pont des comptes. Il est créé après initTModeler() car il lit et
+    // écrit les modèles User et Profile.
+    AccountBridge accountBridge;
+
+    // AJOUT : à la connexion ou à la déconnexion, le module Publications est
+    // prévenu. C'est ce qui définit "l'utilisateur courant" des publications.
+    QObject::connect(&accountBridge, &AccountBridge::currentUserChanged,
+                     &publicationsBridge, &PublicationsBridge::setCurrentUserId);
+
+    // AJOUT : exposé à QML sous le nom "Accounts" (import models 1.0).
+    qmlRegisterSingletonInstance("models", 1, 0, "Accounts", &accountBridge);
+
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(
         QStringLiteral("PublicationsBridge"),
@@ -59,5 +72,5 @@ int main(int argc, char *argv[])
         qCritical() << "Aucune fenêtre QML n'a été créée.";
         return -1;
     }
-	return app.exec();
+    return app.exec();
 }
