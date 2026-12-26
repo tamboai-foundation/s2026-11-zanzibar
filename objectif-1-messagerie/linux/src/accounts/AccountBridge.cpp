@@ -1,8 +1,12 @@
 #include "AccountBridge.hpp"
 #include "../models.h"
 #include "../media/MediaStorage.hpp"
+#include "../core/SqliteTransaction.hpp"
 
 #include <QFile>
+#include <QFileInfo>
+#include <QDir>
+#include <QSettings>
 #include <QUrl>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -28,6 +32,61 @@ QString safeText(const BaseField &field)
     if (!value.has_value()) return {};
     const auto *text = std::any_cast<std::string>(&value);
     return text ? QString::fromStdString(*text) : QString();
+}
+
+int safeRelationId(const BaseField &field)
+{
+    try {
+        const std::any value = field.getValue();
+        if (!value.has_value()) return 0;
+        if (const auto *id = std::any_cast<int>(&value))
+            return *id > 0 ? *id : 0;
+        if (const auto *id = std::any_cast<long>(&value))
+            return *id > 0 ? static_cast<int>(*id) : 0;
+        if (const auto *id = std::any_cast<long long>(&value))
+            return *id > 0 ? static_cast<int>(*id) : 0;
+        return 0;
+    } catch (const std::bad_any_cast &) {
+        return 0;
+    }
+}
+
+QString resolveAvatarPath(int avatarMediaId, const QString &fallbackAvatar)
+{
+    if (avatarMediaId > 0) {
+        try {
+            Media media = Media::tms.getByKey(avatarMediaId);
+            if (!media.isNull()) {
+                const QString storedPath = safeText(media.storagePath);
+                const QString localPath =
+                    Ngoma::MediaStorage::localPathOf(storedPath);
+                if (!storedPath.isEmpty() && !localPath.isEmpty() &&
+                    QFileInfo(localPath).exists() &&
+                    QFileInfo(localPath).isFile() &&
+                    QFileInfo(localPath).isReadable()) {
+                    return storedPath;
+                }
+            }
+        } catch (...) {
+            // Enregistrement Media illisible : repli sur le chemin historique.
+        }
+    }
+    return fallbackAvatar;
+}
+
+const QString &sessionUserIdKey()
+{
+    static const QString key = QStringLiteral("session/currentUserId");
+    return key;
+}
+
+void saveSessionUserId(int userId)
+{
+    QSettings settings;
+    if (userId > 0)
+        settings.setValue(sessionUserIdKey(), userId);
+    else
+        settings.remove(sessionUserIdKey());
 }
 
 QVariantMap ok()
@@ -119,21 +178,31 @@ QHash<int, ProfileInfo> loadProfiles()
         ProfileInfo info;
         info.displayName = safeText(profile.displayName);
         info.bio = safeText(profile.bio);
-        info.avatar = safeText(profile.avatar);
+        info.avatarMediaId = safeRelationId(profile.avatarMedia);
+        info.avatar = resolveAvatarPath(info.avatarMediaId, safeText(profile.avatar));
         info.location = safeText(profile.location);
         info.visibility = safeText(profile.visibility);
-        result.insert(profile.user.ref(), info);
+        result.insert(safeRelationId(profile.user), info);
     }
     return result;
 }
 
 // Crée un compte ET son profil. Retourne l'identifiant, ou 0 en cas d'échec.
-// Si le profil ne peut pas être créé, le compte est désactivé (pas de compte
-// sans profil).
+// La création User+Profile est atomique : si le profil échoue, le User est
+// annulé par rollback (pas de compte actif sans profil).
 int createAccount(const QString &name, const QString &email, const QString &phone,
                   const QString &passwordHash, const QString &bio,
-                  std::chrono::system_clock::time_point created)
+                  std::chrono::system_clock::time_point created,
+                  QString *errorMessage = nullptr)
 {
+    QString txError;
+    ngoma::SqliteTransaction transaction(&txError);
+    if (!transaction.isActive()) {
+        if (errorMessage)
+            *errorMessage = txError;
+        return 0;
+    }
+
     User user;
     user.name = name.toStdString();
     user.email = email.toStdString();
@@ -141,10 +210,29 @@ int createAccount(const QString &name, const QString &email, const QString &phon
     user.passwordHash = passwordHash.toStdString();
     user.createdAt = created;
     user.active = true;
-    if (!user.create()) return 0;
+    if (!user.create()) {
+        transaction.rollback();
+        if (errorMessage)
+            *errorMessage = QStringLiteral("Impossible de créer le compte utilisateur.");
+        return 0;
+    }
 
-    const int id = lastUserId();
+    int id = user.key().get();
+    if (id <= 0) id = lastUserId();
+    if (id <= 0) {
+        transaction.rollback();
+        if (errorMessage)
+            *errorMessage = QStringLiteral("Identifiant utilisateur invalide après création.");
+        return 0;
+    }
+
     User saved = User::tms.getByKey(id);
+    if (saved.isNull()) {
+        transaction.rollback();
+        if (errorMessage)
+            *errorMessage = QStringLiteral("Compte utilisateur introuvable après création.");
+        return 0;
+    }
 
     Profile profile;
     profile.user = saved;
@@ -155,8 +243,15 @@ int createAccount(const QString &name, const QString &email, const QString &phon
     profile.visibility = std::string("public");
     profile.updatedAt = created;
     if (!profile.create()) {
-        saved.active = false;
-        saved.update();
+        transaction.rollback();
+        if (errorMessage)
+            *errorMessage = QStringLiteral("Impossible de créer le profil utilisateur.");
+        return 0;
+    }
+
+    if (!transaction.commit()) {
+        if (errorMessage)
+            *errorMessage = txError;
         return 0;
     }
     return id;
@@ -167,7 +262,6 @@ int createAccount(const QString &name, const QString &email, const QString &phon
 AccountBridge::AccountBridge(QObject *parent)
     : QObject(parent)
 {
-    seedDemoAccounts();
 }
 
 int AccountBridge::currentUserId() const
@@ -180,29 +274,6 @@ void AccountBridge::setCurrentUser(int userId)
     if (m_currentUserId == userId) return;
     m_currentUserId = userId;
     emit currentUserChanged(userId);
-}
-
-// Comptes de départ, créés seulement si aucun compte n'existe.
-// Ils sont créés dans cet ordre pour obtenir les identifiants 1 à 6, comme la
-// liste "others" de MockBridge.qml. Les comptes dont le hash vaut "!" ne
-// peuvent pas se connecter.
-void AccountBridge::seedDemoAccounts()
-{
-    auto users = User::tms.all();
-    for (auto &user : users) {
-        Q_UNUSED(user);
-        return;  // il y a déjà des comptes
-    }
-
-    const auto now = std::chrono::system_clock::now();
-    auto ago = [&](int days) { return now - std::chrono::hours(24 * days); };
-
-    createAccount("Compte démo", "demo@ngoma.local", "", makeHash("demo1234"), "", ago(0));
-    createAccount("Awa Traoré", "", "", "!", "Développeuse mobile, Bamako.", ago(30));
-    createAccount("Kofi Mensah", "", "", "!", "Design et vidéo, Accra.", ago(20));
-    createAccount("Fatou Diop", "", "", "!", "Étudiante en informatique, Dakar.", ago(12));
-    createAccount("Moussa Keita", "", "", "!", "Cybersécurité.", ago(5));
-    createAccount("Aïcha Bello", "", "", "!", "Passionnée de musique et de code.", ago(2));
 }
 
 // ---------- Inscription ----------
@@ -219,10 +290,15 @@ QVariantMap AccountBridge::registerUser(const QString &name, const QString &emai
     if (!e.isEmpty() && findUserBy(e.toStdString(), "") != 0) return fail("Cet e-mail est déjà utilisé.");
     if (!p.isEmpty() && findUserBy("", p.toStdString()) != 0) return fail("Ce numéro est déjà utilisé.");
 
+    QString accountError;
     const int id = createAccount(n, e, p, makeHash(password), QString(),
-                                 std::chrono::system_clock::now());
-    if (id <= 0) return fail("Création du compte impossible.");
+                                 std::chrono::system_clock::now(), &accountError);
+    if (id <= 0)
+        return fail(accountError.isEmpty()
+                        ? QStringLiteral("Création du compte impossible.")
+                        : accountError);
 
+    saveSessionUserId(id);
     setCurrentUser(id);  // le nouveau membre est connecté
     QVariantMap r = ok();
     r["userId"] = id;
@@ -245,6 +321,7 @@ QVariantMap AccountBridge::login(const QString &identifier, const QString &passw
     if (!verifyPassword(password, safeText(user.passwordHash)))
         return fail(denied);
 
+    saveSessionUserId(userId);
     setCurrentUser(userId);
     QVariantMap r = ok();
     r["userId"] = userId;
@@ -252,8 +329,32 @@ QVariantMap AccountBridge::login(const QString &identifier, const QString &passw
     return r;
 }
 
+bool AccountBridge::restoreSession()
+{
+    QSettings settings;
+    bool okId = false;
+    const int storedId = settings.value(sessionUserIdKey(), 0).toInt(&okId);
+
+    if (!okId || storedId <= 0) {
+        saveSessionUserId(0);
+        setCurrentUser(0);
+        return false;
+    }
+
+    User user = User::tms.getByKey(storedId);
+    if (user.isNull() || !user.active.get() || findProfileId(storedId) <= 0) {
+        saveSessionUserId(0);
+        setCurrentUser(0);
+        return false;
+    }
+
+    setCurrentUser(storedId);
+    return true;
+}
+
 void AccountBridge::logout()
 {
+    saveSessionUserId(0);
     setCurrentUser(0);
 }
 
@@ -263,12 +364,24 @@ void AccountBridge::logout()
 // e-mail, téléphone et réglages ne sont visibles que par le propriétaire.
 QVariantMap AccountBridge::getProfile(int userId)
 {
+    if (userId <= 0) return QVariantMap();
+
     User user = User::tms.getByKey(userId);
     if (user.isNull() || !user.active.get()) return QVariantMap();
 
-    const QHash<int, ProfileInfo> profiles = loadProfiles();
-    if (!profiles.contains(userId)) return QVariantMap();
-    const ProfileInfo info = profiles.value(userId);
+    const int profileId = findProfileId(userId);
+    if (profileId <= 0) return QVariantMap();
+
+    Profile profile = Profile::tms.getByKey(profileId);
+    if (profile.isNull()) return QVariantMap();
+
+    ProfileInfo info;
+    info.displayName = safeText(profile.displayName);
+    info.bio = safeText(profile.bio);
+    info.avatarMediaId = safeRelationId(profile.avatarMedia);
+    info.avatar = resolveAvatarPath(info.avatarMediaId, safeText(profile.avatar));
+    info.location = safeText(profile.location);
+    info.visibility = safeText(profile.visibility);
 
     const bool isOwner = (userId == m_currentUserId);
     const bool isPublic = info.visibility != "private";
@@ -320,21 +433,25 @@ QVariantMap AccountBridge::updateProfile(
     Profile profile = Profile::tms.getByKey(profileId);
     User owner = User::tms.getByKey(m_currentUserId);
 
-    if (profile.isNull() || owner.isNull())
+    if (profile.isNull() || owner.isNull() || !owner.active.get())
         return fail("Profil ou utilisateur introuvable.");
 
     const QString requestedAvatar = avatar.trimmed();
-    const QString currentAvatar = safeText(profile.avatar);
+    const int currentAvatarMediaId = safeRelationId(profile.avatarMedia);
+    const QString currentAvatar = resolveAvatarPath(
+        currentAvatarMediaId, safeText(profile.avatar));
 
     Media createdMedia;
     bool newMediaCreated = false;
+    bool copiedNewFile = false;
     QString newStoredUrl;
 
-    // Créer un Media si le chemin change ou si l'ancien
-    // avatar n'a pas encore de relation Media.
+    // Copie fichier éventuelle AVANT la transaction DB (le FS n'est pas
+    // transactionnel). En cas d'échec DB, le fichier copié est supprimé
+    // après rollback.
     if (!requestedAvatar.isEmpty() &&
         (requestedAvatar != currentAvatar ||
-         profile.avatarMedia.ref() <= 0)) {
+         currentAvatarMediaId <= 0)) {
 
         Ngoma::MediaStorage::StoredMedia stored;
         QString storageError;
@@ -344,9 +461,12 @@ QVariantMap AccountBridge::updateProfile(
                 m_currentUserId,
                 true,
                 stored,
-                storageError)) {
+                storageError,
+                &copiedNewFile)) {
             return fail(storageError);
         }
+
+        newStoredUrl = stored.storageUrl;
 
         createdMedia.owner = owner;
         createdMedia.fileName = stored.fileName.toStdString();
@@ -355,17 +475,27 @@ QVariantMap AccountBridge::updateProfile(
         createdMedia.mediaType = stored.mediaType.toStdString();
         createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
         createdMedia.createdAt = std::chrono::system_clock::now();
+        newMediaCreated = true;
+    }
 
+    QString txError;
+    ngoma::SqliteTransaction transaction(&txError);
+    if (!transaction.isActive()) {
+        if (copiedNewFile)
+            QFile::remove(QUrl(newStoredUrl).toLocalFile());
+        return fail(txError);
+    }
+
+    if (newMediaCreated) {
         if (!createdMedia.create()) {
-            QFile::remove(QUrl(stored.storageUrl).toLocalFile());
+            transaction.rollback();
+            if (copiedNewFile)
+                QFile::remove(QUrl(newStoredUrl).toLocalFile());
             return fail("Impossible de créer le média.");
         }
 
         profile.avatarMedia = createdMedia;
-        profile.avatar = stored.storageUrl.toStdString();
-
-        newStoredUrl = stored.storageUrl;
-        newMediaCreated = true;
+        profile.avatar = newStoredUrl.toStdString();
     }
 
     profile.displayName = displayName.trimmed().toStdString();
@@ -375,14 +505,19 @@ QVariantMap AccountBridge::updateProfile(
     profile.updatedAt = std::chrono::system_clock::now();
 
     if (!profile.update()) {
-        if (newMediaCreated) {
-            createdMedia.del();
+        transaction.rollback();
+        if (copiedNewFile)
             QFile::remove(QUrl(newStoredUrl).toLocalFile());
-        }
-
         return fail("Modification du profil impossible.");
     }
 
+    if (!transaction.commit()) {
+        if (copiedNewFile)
+            QFile::remove(QUrl(newStoredUrl).toLocalFile());
+        return fail(txError);
+    }
+
+    emit profileUpdated(m_currentUserId);
     return ok();
 }
 // ---------- Recherche d'utilisateurs ----------
@@ -425,7 +560,7 @@ QVariantMap AccountBridge::changePassword(const QString &oldPassword, const QStr
     if (newPassword.size() < 6) return fail("Le mot de passe doit contenir au moins 6 caractères.");
 
     User user = User::tms.getByKey(m_currentUserId);
-    if (user.isNull()) return fail("Compte introuvable.");
+    if (user.isNull() || !user.active.get()) return fail("Compte introuvable ou désactivé.");
     if (!verifyPassword(oldPassword, safeText(user.passwordHash)))
         return fail("Mot de passe actuel incorrect.");
 
@@ -441,11 +576,12 @@ QVariantMap AccountBridge::deactivateAccount()
     if (m_currentUserId <= 0) return fail("Vous devez être connecté.");
 
     User user = User::tms.getByKey(m_currentUserId);
-    if (user.isNull()) return fail("Compte introuvable.");
+    if (user.isNull() || !user.active.get()) return fail("Compte introuvable ou désactivé.");
 
     user.active = false;
     if (!user.update()) return fail("Désactivation impossible.");
 
+    saveSessionUserId(0);
     setCurrentUser(0);
     return ok();
 }

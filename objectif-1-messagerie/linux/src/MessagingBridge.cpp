@@ -1,7 +1,13 @@
 #include "MessagingBridge.hpp"
+#include "core/SqliteTransaction.hpp"
+#include "media/MediaStorage.hpp"
 #include "models.h"
+#include "modeler/TModeler.h"
 
 #include <QDateTime>
+#include <QCoreApplication>
+#include <QTimer>
+#include <QLockFile>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,9 +16,11 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
+#include <QUrl>
 #include <QVariantMap>
 #include <QDebug>
 
+#include <algorithm>
 #include <any>
 #include <chrono>
 #include <string>
@@ -40,21 +48,25 @@ QString textValue(const BaseField &field)
 
 int intValue(const BaseField &field)
 {
-    const std::any value = field.getValue();
+    try {
+        const std::any value = field.getValue();
 
-    if (!value.has_value())
+        if (!value.has_value())
+            return 0;
+
+        if (const auto *v = std::any_cast<int>(&value))
+            return *v;
+
+        if (const auto *v = std::any_cast<long>(&value))
+            return static_cast<int>(*v);
+
+        if (const auto *v = std::any_cast<long long>(&value))
+            return static_cast<int>(*v);
+
         return 0;
-
-    if (const auto *v = std::any_cast<int>(&value))
-        return *v;
-
-    if (const auto *v = std::any_cast<long>(&value))
-        return static_cast<int>(*v);
-
-    if (const auto *v = std::any_cast<long long>(&value))
-        return static_cast<int>(*v);
-
-    return 0;
+    } catch (const std::bad_any_cast &) {
+        return 0;
+    }
 }
 
 bool boolValue(const BaseField &field)
@@ -110,32 +122,119 @@ qint64 timeToMilliseconds(const BaseField &field)
     return ok ? numeric : QDateTime::currentMSecsSinceEpoch();
 }
 
+// Horodatage strict : 0 si absent ou illisible, afin de ne jamais inventer
+// une date de lecture ou de publication.
+qint64 strictTimestamp(const BaseField &field)
+{
+    const QString value = textValue(field);
+    if (value.isEmpty())
+        return 0;
+
+    QDateTime date = QDateTime::fromString(value, Qt::ISODateWithMs);
+    if (!date.isValid())
+        date = QDateTime::fromString(value, Qt::ISODate);
+    if (date.isValid())
+        return date.toMSecsSinceEpoch();
+
+    bool ok = false;
+    const qint64 numeric = value.toLongLong(&ok);
+    return ok ? numeric : 0;
+}
+
 int userIdFromProfile(const Profile &profile)
 {
     return relationId(profile.user);
 }
 
-QString displayNameForUser(int userId)
+struct UserSummary {
+    QString displayName;
+    QString avatar;
+};
+
+QString resolveMediaAvatar(int mediaId, const QString &fallback)
 {
-    auto profiles = Profile::tms.all();
-
-    for (size_t i = 0; i < profiles.size(); ++i) {
-        const auto &profile = profiles.get(i);
-
-        if (userIdFromProfile(profile) == userId) {
-            const QString name = textValue(profile.displayName);
-
-            if (!name.isEmpty())
-                return name;
+    if (mediaId > 0) {
+        try {
+            auto media = Media::tms.getByKey(mediaId);
+            if (!media.isNull()) {
+                const QString stored = textValue(media.storagePath);
+                const QString local =
+                    Ngoma::MediaStorage::localPathOf(stored);
+                const QFileInfo info(local);
+                if (!stored.isEmpty() && !local.isEmpty() &&
+                    info.exists() && info.isFile() && info.isReadable())
+                    return stored;
+            }
+        } catch (...) {
         }
     }
+    return fallback;
+}
 
-    auto user = User::tms.getByKey(userId);
-    const QString name = textValue(user.name);
+QHash<int, UserSummary> loadUserSummaries()
+{
+    QHash<int, UserSummary> summaries;
 
-    return name.isEmpty()
-        ? QStringLiteral("Utilisateur %1").arg(userId)
-        : name;
+    auto users = User::tms.all();
+    for (size_t i = 0; i < users.size(); ++i) {
+        const auto &user = users.get(i);
+        const int id = user.key().get();
+        if (id <= 0)
+            continue;
+        UserSummary s;
+        const QString name = textValue(user.name);
+        s.displayName = name.isEmpty() ? QStringLiteral("Utilisateur %1").arg(id) : name;
+        summaries.insert(id, s);
+    }
+
+    auto profiles = Profile::tms.all();
+    for (size_t i = 0; i < profiles.size(); ++i) {
+        const auto &profile = profiles.get(i);
+        const int userId = relationId(profile.user);
+        if (userId <= 0)
+            continue;
+        UserSummary s = summaries.value(userId);
+        const QString display = textValue(profile.displayName);
+        if (!display.isEmpty())
+            s.displayName = display;
+        s.avatar = resolveMediaAvatar(relationId(profile.avatarMedia), textValue(profile.avatar));
+        summaries.insert(userId, s);
+    }
+
+    return summaries;
+}
+
+QString displayNameForUser(int userId)
+{
+    const auto summaries = loadUserSummaries();
+    if (summaries.contains(userId) && !summaries.value(userId).displayName.isEmpty())
+        return summaries.value(userId).displayName;
+
+    return QStringLiteral("Utilisateur %1").arg(userId);
+}
+
+void rollbackConversation(int conversationId)
+{
+    if (conversationId <= 0)
+        return;
+
+    try {
+        auto members = ConversationMember::tms.all();
+        for (size_t i = 0; i < members.size(); ++i) {
+            auto member = members.get(i);
+            if (relationId(member.conversation) == conversationId)
+                member.del();
+        }
+        auto conversation = Conversation::tms.getByKey(conversationId);
+        if (conversation.key().get() > 0)
+            conversation.del();
+    } catch (...) {
+    }
+}
+
+bool isDirectType(const QString &type)
+{
+    return type.isEmpty() || type == QStringLiteral("direct");
 }
 
 bool userExists(int id)
@@ -151,12 +250,232 @@ bool userExists(int id)
     }
 }
 
+// Lien Message -> Media sans modification du schéma SQLite v7 :
+// le texte persisté porte un jeton stable en tête, le reste est la légende.
+const QString ATTACHMENT_PREFIX = QStringLiteral("[[ngoma:attachment:");
+const QString ATTACHMENT_SUFFIX = QStringLiteral("]]");
+
+QString attachmentToken(int mediaId)
+{
+    return ATTACHMENT_PREFIX + QString::number(mediaId) + ATTACHMENT_SUFFIX;
+}
+
+struct ParsedMessageText {
+    int mediaId = 0;
+    QString caption;
+};
+
+ParsedMessageText parseMessageText(const QString &raw)
+{
+    if (!raw.startsWith(ATTACHMENT_PREFIX))
+        return {0, raw};
+
+    const int end = raw.indexOf(ATTACHMENT_SUFFIX, ATTACHMENT_PREFIX.size());
+    if (end < 0)
+        return {0, raw};
+
+    bool ok = false;
+    const int mediaId = raw.mid(ATTACHMENT_PREFIX.size(),
+                                end - ATTACHMENT_PREFIX.size()).toInt(&ok);
+    if (!ok || mediaId <= 0)
+        return {0, raw};
+
+    return {mediaId, raw.mid(end + ATTACHMENT_SUFFIX.size()).trimmed()};
+}
+
+QString composeMessageText(int mediaId, const QString &caption)
+{
+    const QString cleanCaption = caption.trimmed();
+    return attachmentToken(mediaId) +
+           (cleanCaption.isEmpty() ? QString() : QStringLiteral(" ") + cleanCaption);
+}
+
+QVariantMap serializeAttachment(int mediaId, int expectedOwnerId)
+{
+    QVariantMap attachment;
+    if (mediaId <= 0)
+        return attachment;
+
+    try {
+        auto media = Media::tms.getByKey(mediaId);
+        if (media.key().get() != mediaId ||
+            relationId(media.owner) != expectedOwnerId)
+            return attachment;
+
+        const QString storagePath = Ngoma::MediaStorage::localPathOf(
+            textValue(media.storagePath));
+        const QFileInfo fileInfo(storagePath);
+        const bool exists = !storagePath.isEmpty() &&
+                            fileInfo.exists() && fileInfo.isFile() &&
+                            fileInfo.isReadable();
+
+        attachment["id"] = mediaId;
+        attachment["fileName"] = textValue(media.fileName);
+        attachment["storagePath"] = textValue(media.storagePath);
+        attachment["mimeType"] = textValue(media.mimeType);
+        attachment["mediaType"] = textValue(media.mediaType);
+        attachment["sizeBytes"] = intValue(media.sizeBytes);
+        attachment["exists"] = exists;
+    } catch (...) {
+        return {};
+    }
+
+    return attachment;
+}
+
+using ngoma::SqliteTransaction;
+
 } // namespace
 
 
-MessagingBridge::MessagingBridge(QObject *parent)
+MessagingBridge::MessagingBridge(QObject *parent,
+                                   const QString &databasePath)
     : QObject(parent)
 {
+    startDatabaseWatcher(databasePath);
+
+    // Les opérations locales émettent déjà ces signaux après leurs écritures.
+    // On synchronise alors la version pour éviter un rafraîchissement doublon.
+    connect(this, &MessagingBridge::messagesChanged,
+            this, &MessagingBridge::synchronizeDatabaseVersion);
+    connect(this, &MessagingBridge::conversationsChanged,
+            this, &MessagingBridge::synchronizeDatabaseVersion);
+
+    m_presenceDirectory =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/presence");
+
+    m_presenceTimer = new QTimer(this);
+    m_presenceTimer->setInterval(1000);
+    connect(m_presenceTimer, &QTimer::timeout,
+            this, &MessagingBridge::checkPresenceChanges);
+    m_presenceTimer->start();
+}
+
+MessagingBridge::~MessagingBridge()
+{
+    if (m_watchTimer)
+        m_watchTimer->stop();
+
+    if (m_presenceTimer)
+        m_presenceTimer->stop();
+
+    delete m_presenceLock;
+    m_presenceLock = nullptr;
+
+    if (!m_watchConnectionName.isEmpty()) {
+        if (m_watchDatabase.isValid() && m_watchDatabase.isOpen())
+            m_watchDatabase.close();
+
+        m_watchDatabase = QSqlDatabase();
+        QSqlDatabase::removeDatabase(m_watchConnectionName);
+    }
+}
+
+void MessagingBridge::startDatabaseWatcher(const QString &databasePath)
+{
+    QString path = databasePath.trimmed();
+
+    if (path.isEmpty()) {
+        const QString directory =
+            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + QStringLiteral("/db");
+
+        path = QDir(directory).filePath(
+            QStringLiteral("ngoma-%1.db").arg(NGOMA_DB_VERSION));
+    }
+
+    if (!QFileInfo::exists(path)) {
+        qWarning().noquote()
+            << "[NGoma] Surveillance SQLite ignorée : base introuvable :" << path;
+        return;
+    }
+
+    m_watchConnectionName =
+        QStringLiteral("ngoma-watch-%1")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+
+    m_watchDatabase =
+        QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                  m_watchConnectionName);
+    m_watchDatabase.setDatabaseName(path);
+    m_watchDatabase.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+
+    if (!m_watchDatabase.open()) {
+        qWarning().noquote()
+            << "[NGoma] Impossible d'ouvrir la surveillance SQLite :"
+            << m_watchDatabase.lastError().text();
+
+        m_watchDatabase = QSqlDatabase();
+        QSqlDatabase::removeDatabase(m_watchConnectionName);
+        m_watchConnectionName.clear();
+        return;
+    }
+
+    if (!readDatabaseVersion(&m_lastDataVersion)) {
+        qWarning() << "[NGoma] Impossible de lire PRAGMA data_version.";
+        m_watchDatabase.close();
+        m_watchDatabase = QSqlDatabase();
+        QSqlDatabase::removeDatabase(m_watchConnectionName);
+        m_watchConnectionName.clear();
+        return;
+    }
+
+    m_watchTimer = new QTimer(this);
+    m_watchTimer->setInterval(400);
+
+    connect(m_watchTimer, &QTimer::timeout,
+            this, &MessagingBridge::checkDatabaseChanges);
+
+    m_watchTimer->start();
+
+    qInfo().noquote()
+        << "[NGoma] Surveillance inter-instance activée (400 ms).";
+}
+
+bool MessagingBridge::readDatabaseVersion(qint64 *version)
+{
+    if (!version || !m_watchDatabase.isOpen())
+        return false;
+
+    QSqlQuery query(m_watchDatabase);
+    if (!query.exec(QStringLiteral("PRAGMA data_version")) ||
+        !query.next()) {
+        return false;
+    }
+
+    *version = query.value(0).toLongLong();
+    return true;
+}
+
+void MessagingBridge::synchronizeDatabaseVersion()
+{
+    qint64 version = -1;
+    if (readDatabaseVersion(&version))
+        m_lastDataVersion = version;
+}
+
+void MessagingBridge::checkDatabaseChanges()
+{
+    qint64 currentVersion = -1;
+    if (!readDatabaseVersion(&currentVersion))
+        return;
+
+    if (m_lastDataVersion < 0) {
+        m_lastDataVersion = currentVersion;
+        return;
+    }
+
+    if (currentVersion == m_lastDataVersion)
+        return;
+
+    m_lastDataVersion = currentVersion;
+
+    if (m_currentUserId <= 0)
+        return;
+
+    emit conversationsChanged();
+    emit messagesChanged();
 }
 
 int MessagingBridge::currentUserId() const
@@ -199,10 +518,155 @@ void MessagingBridge::setCurrentUserId(int userId)
     m_currentUserId = userId;
     clearError();
 
-    if (m_currentUserId > 0)
-        migrateLegacyMessages();
+    updatePresenceSession();
 
     emit currentUserChanged();
+}
+
+void MessagingBridge::updatePresenceSession()
+{
+    delete m_presenceLock;
+    m_presenceLock = nullptr;
+    m_lastOnlineUsers.clear();
+
+    if (m_currentUserId <= 0)
+        return;
+
+    QDir directory(m_presenceDirectory);
+    if (!directory.exists() && !directory.mkpath(QStringLiteral("."))) {
+        qWarning() << "[NGoma] Impossible de créer le dossier de présence.";
+        return;
+    }
+
+    const QString lockPath = directory.filePath(
+        QStringLiteral("user-%1-%2.lock")
+            .arg(m_currentUserId)
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+
+    m_presenceLock = new QLockFile(lockPath);
+
+    if (!m_presenceLock->tryLock(0)) {
+        qWarning() << "[NGoma] Impossible d'activer la présence :"
+                   << m_presenceLock->error();
+        delete m_presenceLock;
+        m_presenceLock = nullptr;
+        return;
+    }
+
+    m_lastOnlineUsers = onlinePeerUsers();
+}
+
+bool MessagingBridge::isUserOnline(int userId) const
+{
+    if (userId <= 0)
+        return false;
+
+    const QDir directory(m_presenceDirectory);
+    const QString pattern = QStringLiteral("user-%1-*.lock").arg(userId);
+    const QStringList files = directory.entryList(
+        QStringList{pattern}, QDir::Files);
+
+    for (const QString &file : files) {
+        QLockFile candidate(directory.filePath(file));
+
+        if (!candidate.tryLock(0)) {
+            if (candidate.error() == QLockFile::LockFailedError)
+                return true;
+
+            continue;
+        }
+
+        // Le verrou était abandonné : le fichier est obsolète.
+        candidate.unlock();
+        QFile::remove(directory.filePath(file));
+    }
+
+    return false;
+}
+
+QSet<int> MessagingBridge::onlinePeerUsers() const
+{
+    QSet<int> peers;
+
+    if (m_currentUserId <= 0)
+        return peers;
+
+    QSet<int> directConversations;
+    auto conversations = Conversation::tms.all();
+
+    for (size_t i = 0; i < conversations.size(); ++i) {
+        const auto &conversation = conversations.get(i);
+        const QString type = textValue(conversation.type);
+
+        if (type == QStringLiteral("direct"))
+            directConversations.insert(conversation.key().get());
+    }
+
+    QSet<int> peerCandidates;
+    auto members = ConversationMember::tms.all();
+
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto &member = members.get(i);
+        const int conversationId = relationId(member.conversation);
+        const int userId = relationId(member.user);
+
+        if (!directConversations.contains(conversationId))
+            continue;
+
+        if (userId == m_currentUserId) {
+            // Cette conversation appartient bien à l'utilisateur connecté.
+            continue;
+        }
+
+        peerCandidates.insert(userId);
+    }
+
+    // Ne retenir que les utilisateurs partageant réellement une conversation
+    // directe avec l'utilisateur courant.
+    for (int peerId : peerCandidates) {
+        bool sharesConversation = false;
+
+        for (size_t i = 0; i < members.size(); ++i) {
+            const auto &member = members.get(i);
+
+            if (relationId(member.user) == m_currentUserId &&
+                directConversations.contains(
+                    relationId(member.conversation))) {
+                const int conversationId = relationId(member.conversation);
+
+                for (size_t j = 0; j < members.size(); ++j) {
+                    const auto &other = members.get(j);
+
+                    if (relationId(other.conversation) == conversationId &&
+                        relationId(other.user) == peerId) {
+                        sharesConversation = true;
+                        break;
+                    }
+                }
+            }
+
+            if (sharesConversation)
+                break;
+        }
+
+        if (sharesConversation && isUserOnline(peerId))
+            peers.insert(peerId);
+    }
+
+    return peers;
+}
+
+void MessagingBridge::checkPresenceChanges()
+{
+    if (m_currentUserId <= 0 || !m_presenceLock)
+        return;
+
+    const QSet<int> currentOnlineUsers = onlinePeerUsers();
+
+    if (currentOnlineUsers != m_lastOnlineUsers) {
+        m_lastOnlineUsers = currentOnlineUsers;
+        emit messagesChanged();
+    }
 }
 
 bool MessagingBridge::requireAuthenticatedUser()
@@ -281,18 +745,31 @@ QVariantList MessagingBridge::loadConversations()
     if (!requireAuthenticatedUser())
         return result;
 
-    auto members = ConversationMember::tms.all();
+    const auto summaries = loadUserSummaries();
+    auto allMembers = ConversationMember::tms.all();
 
-    for (size_t i = 0; i < members.size(); ++i) {
-        const auto &member = members.get(i);
+    QSet<int> seenConversations;
+    QHash<int, QList<int>> membersByConv;
+    for (size_t i = 0; i < allMembers.size(); ++i) {
+        const auto &m = allMembers.get(i);
+        const int cid = relationId(m.conversation);
+        const int uid = relationId(m.user);
+        if (cid > 0 && uid > 0)
+            membersByConv[cid].append(uid);
+    }
+
+    for (size_t i = 0; i < allMembers.size(); ++i) {
+        const auto &member = allMembers.get(i);
 
         if (relationId(member.user) != m_currentUserId)
             continue;
 
         const int conversationId = relationId(member.conversation);
 
-        if (conversationId <= 0)
+        if (conversationId <= 0 || seenConversations.contains(conversationId))
             continue;
+
+        seenConversations.insert(conversationId);
 
         try {
             auto conversation = Conversation::tms.getByKey(conversationId);
@@ -300,18 +777,43 @@ QVariantList MessagingBridge::loadConversations()
             if (conversation.key().get() <= 0)
                 continue;
 
-            QVariantMap item;
-            item["id"] = conversationId;
-            item["title"] = textValue(conversation.title);
-            item["unread"] = intValue(member.unread);
-            item["pinned"] = boolValue(member.pinned);
-            item["muted"] = boolValue(member.muted);
-            item["archived"] = boolValue(member.archived);
-
             QString conversationType = textValue(conversation.type);
             if (conversationType.isEmpty())
                 conversationType = QStringLiteral("direct");
 
+            const QList<int> participants = membersByConv.value(conversationId);
+            int peerUserId = 0;
+            QString peerAvatar;
+            QString title = textValue(conversation.title);
+
+            if (conversationType == QStringLiteral("direct")) {
+                for (int uid : participants) {
+                    if (uid != m_currentUserId) {
+                        peerUserId = uid;
+                        break;
+                    }
+                }
+                if (peerUserId > 0 && summaries.contains(peerUserId)) {
+                    const UserSummary peer = summaries.value(peerUserId);
+                    if (!peer.displayName.isEmpty())
+                        title = peer.displayName;
+                    peerAvatar = peer.avatar;
+                }
+            }
+
+            QVariantMap item;
+            item["id"] = conversationId;
+            item["title"] = title;
+            item["peerUserId"] = peerUserId;
+            item["peerAvatar"] = peerAvatar;
+            item["memberCount"] = participants.size();
+            item["createdBy"] = relationId(conversation.createdBy);
+            item["updatedAt"] = timeToMilliseconds(conversation.updatedAt);
+            item["lastReadAt"] = strictTimestamp(member.lastReadAt);
+            item["unread"] = intValue(member.unread);
+            item["pinned"] = boolValue(member.pinned);
+            item["muted"] = boolValue(member.muted);
+            item["archived"] = boolValue(member.archived);
             item["type"] = conversationType;
             item["description"] = textValue(conversation.description);
             item["isPublic"] = boolValue(conversation.isPublic);
@@ -319,8 +821,9 @@ QVariantList MessagingBridge::loadConversations()
                 boolValue(conversation.onlyAdminsCanPost);
 
             QString role = textValue(member.role);
-            item["role"] = role.isEmpty()
-                ? QStringLiteral("member") : role;
+            if (role.isEmpty())
+                role = QStringLiteral("member");
+            item["role"] = role;
 
             if (role == QStringLiteral("owner") ||
                 role == QStringLiteral("admin")) {
@@ -333,7 +836,114 @@ QVariantList MessagingBridge::loadConversations()
         }
     }
 
+    std::sort(result.begin(), result.end(),
+              [](const QVariant &a, const QVariant &b) {
+                  const QVariantMap ma = a.toMap();
+                  const QVariantMap mb = b.toMap();
+                  const bool pa = ma.value("pinned").toBool();
+                  const bool pb = mb.value("pinned").toBool();
+                  if (pa != pb)
+                      return pa;
+                  return ma.value("updatedAt").toLongLong() >
+                         mb.value("updatedAt").toLongLong();
+              });
+
     return result;
+}
+
+int MessagingBridge::createDirectConversation(int targetUserId)
+{
+    if (!requireAuthenticatedUser())
+        return 0;
+
+    if (targetUserId <= 0) {
+        setError(QStringLiteral("Destinataire invalide."));
+        return 0;
+    }
+
+    if (targetUserId == m_currentUserId) {
+        setError(QStringLiteral("Vous ne pouvez pas créer une conversation avec vous-même."));
+        return 0;
+    }
+
+    if (!userExists(targetUserId)) {
+        setError(QStringLiteral("Utilisateur introuvable ou désactivé."));
+        return 0;
+    }
+
+    // Prévenir toute conversation directe en double entre les deux mêmes utilisateurs.
+    auto members = ConversationMember::tms.all();
+    QHash<int, QSet<int>> membersByConv;
+
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto &member = members.get(i);
+        const int cid = relationId(member.conversation);
+        const int uid = relationId(member.user);
+        if (cid > 0 && uid > 0)
+            membersByConv[cid].insert(uid);
+    }
+
+    for (auto it = membersByConv.cbegin(); it != membersByConv.cend(); ++it) {
+        const QSet<int> &set = it.value();
+        if (set.size() != 2 || !set.contains(m_currentUserId) || !set.contains(targetUserId))
+            continue;
+
+        try {
+            auto conv = Conversation::tms.getByKey(it.key());
+            if (conv.key().get() > 0 && isDirectType(textValue(conv.type))) {
+                clearError();
+                emit conversationsChanged();
+                return it.key();
+            }
+        } catch (...) {
+            continue;
+        }
+    }
+
+    int conversationId = 0;
+
+    try {
+        auto creator = User::tms.getByKey(m_currentUserId);
+        const QString title = displayNameForUser(targetUserId);
+
+        Conversation conversation;
+        conversation.title = title.toStdString();
+        conversation.createdAt = nowTime();
+        conversation.updatedAt = nowTime();
+        conversation.type = std::string("direct");
+        conversation.description = std::string{};
+        conversation.createdBy = creator;
+        conversation.inviteCode = std::string{};
+        conversation.isPublic = false;
+        conversation.onlyAdminsCanPost = false;
+
+        if (conversation.create() <= 0) {
+            setError(QStringLiteral("Impossible de créer la conversation."));
+            return 0;
+        }
+
+        conversationId = conversation.key().get();
+
+        if (conversationId <= 0 ||
+            !ensureMember(conversationId, m_currentUserId) ||
+            !ensureMember(conversationId, targetUserId)) {
+            rollbackConversation(conversationId);
+            setError(QStringLiteral("Impossible d'ajouter les participants à la conversation."));
+            return 0;
+        }
+
+        clearError();
+        emit conversationsChanged();
+        return conversationId;
+    } catch (const std::exception &e) {
+        rollbackConversation(conversationId);
+        setError(QString::fromUtf8(e.what()));
+        return 0;
+    } catch (...) {
+        rollbackConversation(conversationId);
+        setError(QStringLiteral("Erreur lors de la création de la conversation."));
+        return 0;
+    }
 }
 
 int MessagingBridge::createConversation(const QString &title)
@@ -350,89 +960,28 @@ int MessagingBridge::createConversation(const QString &title)
 
     int targetUserId = 0;
 
-    // Recherche d'un utilisateur correspondant au nom demandé.
+    // Recherche d'un autre utilisateur correspondant au nom demandé.
     auto profiles = Profile::tms.all();
 
     for (size_t i = 0; i < profiles.size(); ++i) {
         const auto &profile = profiles.get(i);
+        const int uid = userIdFromProfile(profile);
+
+        if (uid == m_currentUserId || uid <= 0)
+            continue;
 
         if (textValue(profile.displayName).compare(
-                cleanTitle, Qt::CaseInsensitive) == 0) {
-            targetUserId = userIdFromProfile(profile);
+                cleanTitle, Qt::CaseInsensitive) == 0 && userExists(uid)) {
+            targetUserId = uid;
             break;
         }
     }
 
-    if (targetUserId == m_currentUserId)
-        targetUserId = 0;
+    if (targetUserId > 0)
+        return createDirectConversation(targetUserId);
 
-    // Évite de créer plusieurs conversations directes avec la même personne.
-    if (targetUserId > 0) {
-        auto members = ConversationMember::tms.all();
-
-        for (size_t i = 0; i < members.size(); ++i) {
-            const auto &member = members.get(i);
-
-            if (relationId(member.user) != m_currentUserId)
-                continue;
-
-            const int cid = relationId(member.conversation);
-
-            if (cid <= 0 || findMember(cid, targetUserId) <= 0)
-                continue;
-
-            int memberCount = 0;
-
-            for (size_t j = 0; j < members.size(); ++j) {
-                if (relationId(members.get(j).conversation) == cid)
-                    ++memberCount;
-            }
-
-            if (memberCount == 2)
-                return cid;
-        }
-    }
-
-    try {
-        Conversation conversation;
-        auto creator = User::tms.getByKey(m_currentUserId);
-
-        conversation.title = cleanTitle.toStdString();
-        conversation.createdAt = nowTime();
-        conversation.updatedAt = nowTime();
-        conversation.type = std::string("direct");
-        conversation.description = std::string{};
-        conversation.createdBy = creator;
-        conversation.inviteCode = std::string{};
-        conversation.isPublic = false;
-        conversation.onlyAdminsCanPost = false;
-
-        if (conversation.create() <= 0) {
-            setError(QStringLiteral("Impossible de créer la conversation."));
-            return 0;
-        }
-
-        const int conversationId = conversation.key().get();
-
-        if (!ensureMember(conversationId, m_currentUserId)) {
-            conversation.del();
-            return 0;
-        }
-
-        if (targetUserId > 0 && !ensureMember(conversationId, targetUserId)) {
-            conversation.del();
-            return 0;
-        }
-
-        clearError();
-        return conversationId;
-    } catch (const std::exception &e) {
-        setError(QString::fromUtf8(e.what()));
-        return 0;
-    } catch (...) {
-        setError(QStringLiteral("Erreur lors de la création de la conversation."));
-        return 0;
-    }
+    setError(QStringLiteral("Aucun contact valide trouvé pour ce nom."));
+    return 0;
 }
 
 
@@ -472,7 +1021,14 @@ int MessagingBridge::createGroup(
         selectedUsers.insert(id);
     }
 
+    QString txError;
     try {
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
+            return 0;
+        }
+
         auto creator = User::tms.getByKey(m_currentUserId);
 
         Conversation conversation;
@@ -488,41 +1044,57 @@ int MessagingBridge::createGroup(
         conversation.onlyAdminsCanPost = false;
 
         if (conversation.create() <= 0) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible de créer le groupe."));
             return 0;
         }
 
         const int id = conversation.key().get();
 
-        if (!ensureMember(id, m_currentUserId)) {
+        if (id <= 0 || !ensureMember(id, m_currentUserId)) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible d'ajouter le propriétaire au groupe."));
             return 0;
         }
 
         const int ownerMemberId = findMember(id, m_currentUserId);
         if (ownerMemberId <= 0) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible d'initialiser le propriétaire."));
             return 0;
         }
 
         auto owner = ConversationMember::tms.getByKey(ownerMemberId);
         owner.role = std::string("owner");
-        owner.update();
+        if (owner.update() <= 0) {
+            transaction.rollback();
+            setError(QStringLiteral("Impossible d'initialiser le rôle du propriétaire."));
+            return 0;
+        }
 
         for (int userId : selectedUsers) {
             if (!ensureMember(id, userId)) {
+                transaction.rollback();
                 setError(QStringLiteral("Un participant n'a pas pu être ajouté."));
                 return 0;
             }
         }
 
+        if (!transaction.commit()) {
+            setError(txError);
+            return 0;
+        }
+
         clearError();
+        emit conversationsChanged();
         return id;
     } catch (const std::exception &e) {
         setError(QString::fromUtf8(e.what()));
         return 0;
     } catch (...) {
-        setError(QStringLiteral("Erreur pendant la création du groupe."));
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Erreur pendant la création du groupe.")
+                     : txError);
         return 0;
     }
 }
@@ -541,7 +1113,14 @@ int MessagingBridge::createChannel(
         return 0;
     }
 
+    QString txError;
     try {
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
+            return 0;
+        }
+
         auto creator = User::tms.getByKey(m_currentUserId);
 
         Conversation channel;
@@ -557,29 +1136,49 @@ int MessagingBridge::createChannel(
         channel.onlyAdminsCanPost = true;
 
         if (channel.create() <= 0) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible de créer le canal."));
             return 0;
         }
 
         const int id = channel.key().get();
 
-        if (!ensureMember(id, m_currentUserId)) {
+        if (id <= 0 || !ensureMember(id, m_currentUserId)) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible d'ajouter le propriétaire au canal."));
             return 0;
         }
 
         const int memberId = findMember(id, m_currentUserId);
+        if (memberId <= 0) {
+            transaction.rollback();
+            setError(QStringLiteral("Impossible d'initialiser le propriétaire."));
+            return 0;
+        }
+
         auto owner = ConversationMember::tms.getByKey(memberId);
         owner.role = std::string("owner");
-        owner.update();
+        if (owner.update() <= 0) {
+            transaction.rollback();
+            setError(QStringLiteral("Impossible d'initialiser le rôle du propriétaire."));
+            return 0;
+        }
+
+        if (!transaction.commit()) {
+            setError(txError);
+            return 0;
+        }
 
         clearError();
+        emit conversationsChanged();
         return id;
     } catch (const std::exception &e) {
         setError(QString::fromUtf8(e.what()));
         return 0;
     } catch (...) {
-        setError(QStringLiteral("Erreur pendant la création du canal."));
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Erreur pendant la création du canal.")
+                     : txError);
         return 0;
     }
 }
@@ -607,6 +1206,7 @@ QVariantList MessagingBridge::groupMembers(int conversationId)
         }
 
         auto members = ConversationMember::tms.all();
+        const auto summaries = loadUserSummaries();
 
         for (size_t i = 0; i < members.size(); ++i) {
             const auto &member = members.get(i);
@@ -615,9 +1215,13 @@ QVariantList MessagingBridge::groupMembers(int conversationId)
                 continue;
 
             const int userId = relationId(member.user);
+            const UserSummary summary = summaries.value(userId);
             QVariantMap item;
             item["id"] = userId;
-            item["name"] = displayNameForUser(userId);
+            item["name"] = summary.displayName.isEmpty()
+                ? QStringLiteral("Utilisateur %1").arg(userId)
+                : summary.displayName;
+            item["avatar"] = summary.avatar;
 
             QString role = textValue(member.role);
             item["role"] = role.isEmpty()
@@ -677,6 +1281,7 @@ bool MessagingBridge::addConversationMember(
         }
 
         clearError();
+        emit conversationsChanged();
         return true;
     } catch (...) {
         setError(QStringLiteral("Erreur lors de l'ajout du membre."));
@@ -736,8 +1341,12 @@ bool MessagingBridge::removeConversationMember(
             return false;
         }
 
-        target.del();
+        if (target.del() <= 0) {
+            setError(QStringLiteral("Impossible de retirer ce membre."));
+            return false;
+        }
         clearError();
+        emit conversationsChanged();
         return true;
     } catch (...) {
         setError(QStringLiteral("Impossible de retirer ce membre."));
@@ -780,12 +1389,77 @@ bool MessagingBridge::setMemberRole(
         }
 
         target.role = role.toStdString();
-        target.update();
+        if (target.update() <= 0) {
+            setError(QStringLiteral("Impossible de modifier le rôle."));
+            return false;
+        }
 
         clearError();
+        emit conversationsChanged();
         return true;
     } catch (...) {
         setError(QStringLiteral("Impossible de modifier le rôle."));
+        return false;
+    }
+}
+
+bool MessagingBridge::transferOwnership(int conversationId, int newOwnerId)
+{
+    if (!requireAuthenticatedUser())
+        return false;
+
+    if (newOwnerId <= 0 || newOwnerId == m_currentUserId) {
+        setError(QStringLiteral("Nouveau propriétaire invalide."));
+        return false;
+    }
+
+    if (!userExists(newOwnerId)) {
+        setError(QStringLiteral("Utilisateur cible invalide ou désactivé."));
+        return false;
+    }
+
+    try {
+        auto conversation = Conversation::tms.getByKey(conversationId);
+        const QString type = textValue(conversation.type);
+        if (type != QStringLiteral("group") && type != QStringLiteral("channel")) {
+            setError(QStringLiteral("Action réservée aux groupes et canaux."));
+            return false;
+        }
+
+        const int currentId = findMember(conversationId, m_currentUserId);
+        const int targetId = findMember(conversationId, newOwnerId);
+        if (currentId <= 0 || targetId <= 0) {
+            setError(QStringLiteral("Membre introuvable."));
+            return false;
+        }
+
+        auto current = ConversationMember::tms.getByKey(currentId);
+        auto target = ConversationMember::tms.getByKey(targetId);
+
+        if (textValue(current.role) != QStringLiteral("owner")) {
+            setError(QStringLiteral("Seul le propriétaire peut transférer la propriété."));
+            return false;
+        }
+
+        target.role = std::string("owner");
+        if (target.update() <= 0) {
+            setError(QStringLiteral("Impossible de transférer la propriété."));
+            return false;
+        }
+
+        current.role = std::string("admin");
+        if (current.update() <= 0) {
+            target.role = std::string("member");
+            target.update();
+            setError(QStringLiteral("Impossible de mettre à jour l'ancien propriétaire."));
+            return false;
+        }
+
+        clearError();
+        emit conversationsChanged();
+        return true;
+    } catch (...) {
+        setError(QStringLiteral("Erreur lors du transfert de propriété."));
         return false;
     }
 }
@@ -818,11 +1492,115 @@ bool MessagingBridge::leaveConversation(int conversationId)
             return false;
         }
 
-        member.del();
+        if (member.del() <= 0) {
+            setError(QStringLiteral("Impossible de quitter la conversation."));
+            return false;
+        }
         clearError();
+        emit conversationsChanged();
+        emit messagesChanged();
         return true;
     } catch (...) {
         setError(QStringLiteral("Impossible de quitter la conversation."));
+        return false;
+    }
+}
+
+bool MessagingBridge::removeConversationFromMyList(int conversationId)
+{
+    if (!requireAuthenticatedUser())
+        return false;
+
+    if (conversationId <= 0) {
+        setError(QStringLiteral("Conversation invalide."));
+        return false;
+    }
+
+    QString txError;
+    try {
+        auto conversation = Conversation::tms.getByKey(conversationId);
+        if (conversation.key().get() <= 0) {
+            setError(QStringLiteral("Conversation introuvable."));
+            return false;
+        }
+
+        const QString type = textValue(conversation.type);
+        if (!isDirectType(type))
+            return leaveConversation(conversationId);
+
+        const int memberId = findMember(conversationId, m_currentUserId);
+        if (memberId <= 0) {
+            setError(QStringLiteral("Vous ne faites pas partie de cette conversation."));
+            return false;
+        }
+
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
+            return false;
+        }
+
+        auto member = ConversationMember::tms.getByKey(memberId);
+        if (member.del() <= 0) {
+            transaction.rollback();
+            setError(QStringLiteral("Impossible de retirer la conversation."));
+            return false;
+        }
+
+        // Si aucun membre ne reste, nettoyer la conversation et ses messages.
+        int remaining = 0;
+        auto allMembers = ConversationMember::tms.all();
+        for (size_t i = 0; i < allMembers.size(); ++i) {
+            if (relationId(allMembers.get(i).conversation) == conversationId)
+                ++remaining;
+        }
+
+        if (remaining == 0) {
+            QSet<int> messageIds;
+            auto messages = Message::tms.all();
+            for (size_t i = 0; i < messages.size(); ++i) {
+                if (relationId(messages.get(i).conversation) == conversationId)
+                    messageIds.insert(messages.get(i).key().get());
+            }
+            auto reactions = Reaction::tms.all();
+            for (size_t i = 0; i < reactions.size(); ++i) {
+                auto reaction = reactions.get(i);
+                if (messageIds.contains(relationId(reaction.message)) &&
+                    reaction.del() <= 0) {
+                    transaction.rollback();
+                    setError(QStringLiteral("Impossible de supprimer les réactions de cette conversation."));
+                    return false;
+                }
+            }
+            for (size_t i = 0; i < messages.size(); ++i) {
+                auto msg = messages.get(i);
+                if (relationId(msg.conversation) == conversationId &&
+                    msg.del() <= 0) {
+                    transaction.rollback();
+                    setError(QStringLiteral("Impossible de supprimer les messages de cette conversation."));
+                    return false;
+                }
+            }
+            if (conversation.del() <= 0) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de supprimer la conversation."));
+                return false;
+            }
+        }
+
+        if (!transaction.commit()) {
+            setError(txError);
+            return false;
+        }
+
+        clearError();
+        emit conversationsChanged();
+        emit messagesChanged();
+        return true;
+    } catch (...) {
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Impossible de retirer cette conversation.")
+                     : txError);
         return false;
     }
 }
@@ -838,6 +1616,7 @@ bool MessagingBridge::deleteConversation(int conversationId)
         return false;
     }
 
+    QString txError;
     try {
         auto conversation = Conversation::tms.getByKey(conversationId);
 
@@ -870,6 +1649,12 @@ bool MessagingBridge::deleteConversation(int conversationId)
             return false;
         }
 
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
+            return false;
+        }
+
         QSet<int> messageIds;
 
         auto messages = Message::tms.all();
@@ -886,15 +1671,23 @@ bool MessagingBridge::deleteConversation(int conversationId)
         for (size_t i = 0; i < reactions.size(); ++i) {
             auto reaction = reactions.get(i);
 
-            if (messageIds.contains(relationId(reaction.message)))
-                reaction.del();
+            if (messageIds.contains(relationId(reaction.message)) &&
+                reaction.del() <= 0) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de supprimer les réactions de cette conversation."));
+                return false;
+            }
         }
 
         for (size_t i = 0; i < messages.size(); ++i) {
             auto message = messages.get(i);
 
-            if (relationId(message.conversation) == conversationId)
-                message.del();
+            if (relationId(message.conversation) == conversationId &&
+                message.del() <= 0) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de supprimer les messages de cette conversation."));
+                return false;
+            }
         }
 
         auto members = ConversationMember::tms.all();
@@ -902,21 +1695,40 @@ bool MessagingBridge::deleteConversation(int conversationId)
         for (size_t i = 0; i < members.size(); ++i) {
             auto conversationMember = members.get(i);
 
-            if (relationId(conversationMember.conversation) == conversationId)
-                conversationMember.del();
+            if (relationId(conversationMember.conversation) == conversationId &&
+                conversationMember.del() <= 0) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de supprimer les participants de cette conversation."));
+                return false;
+            }
         }
 
-        conversation.del();
+        if (conversation.del() <= 0) {
+            transaction.rollback();
+            setError(QStringLiteral("Impossible de supprimer la conversation."));
+            return false;
+        }
+
+        if (!transaction.commit()) {
+            setError(txError);
+            return false;
+        }
 
         clearError();
+        emit conversationsChanged();
+        emit messagesChanged();
         return true;
 
     } catch (const std::exception &e) {
-        setError(QString::fromUtf8(e.what()));
+        setError(txError.isEmpty()
+                     ? QString::fromUtf8(e.what())
+                     : txError + QStringLiteral(" (") +
+                           QString::fromUtf8(e.what()) + QStringLiteral(")"));
         return false;
     } catch (...) {
-        setError(QStringLiteral(
-            "Erreur lors de la suppression de la conversation."));
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Erreur lors de la suppression de la conversation.")
+                     : txError);
         return false;
     }
 }
@@ -955,6 +1767,7 @@ int MessagingBridge::joinByInvite(const QString &inviteCode)
             }
 
             clearError();
+            emit conversationsChanged();
             return id;
         }
 
@@ -1010,9 +1823,13 @@ bool MessagingBridge::updateConversationInfo(
         conversation.description = description.trimmed().toStdString();
         conversation.onlyAdminsCanPost = onlyAdminsCanPost;
         conversation.updatedAt = nowTime();
-        conversation.update();
+        if (conversation.update() <= 0) {
+            setError(QStringLiteral("Impossible de modifier les informations."));
+            return false;
+        }
 
         clearError();
+        emit conversationsChanged();
         return true;
     } catch (...) {
         setError(QStringLiteral("Impossible de modifier les informations."));
@@ -1032,14 +1849,26 @@ QVariantList MessagingBridge::loadMessages()
         return result;
 
     QSet<int> allowedConversations;
+    QHash<int, qint64> lastReadByConversation;
+    QSet<int> seenMessages;
 
     auto members = ConversationMember::tms.all();
 
     for (size_t i = 0; i < members.size(); ++i) {
         const auto &member = members.get(i);
 
-        if (relationId(member.user) == m_currentUserId)
-            allowedConversations.insert(relationId(member.conversation));
+        if (relationId(member.user) == m_currentUserId) {
+            const int cid = relationId(member.conversation);
+            allowedConversations.insert(cid);
+            lastReadByConversation.insert(cid, strictTimestamp(member.lastReadAt));
+        }
+    }
+
+    QSet<int> deletedMessages;
+    auto allMessageRows = Message::tms.all();
+    for (size_t i = 0; i < allMessageRows.size(); ++i) {
+        if (boolValue(allMessageRows.get(i).deleted))
+            deletedMessages.insert(allMessageRows.get(i).key().get());
     }
 
     QHash<int, QVariantMap> reactions;
@@ -1048,6 +1877,10 @@ QVariantList MessagingBridge::loadMessages()
 
     for (size_t i = 0; i < allReactions.size(); ++i) {
         const auto &reaction = allReactions.get(i);
+
+        // Un message supprimé ne doit exposer aucune réaction.
+        if (deletedMessages.contains(relationId(reaction.message)))
+            continue;
 
         const int messageId = relationId(reaction.message);
         const QString emoji = textValue(reaction.emoji);
@@ -1064,25 +1897,115 @@ QVariantList MessagingBridge::loadMessages()
 
     for (size_t i = 0; i < messages.size(); ++i) {
         const auto &message = messages.get(i);
+        const int messageId = message.key().get();
 
         const int conversationId = relationId(message.conversation);
 
-        if (!allowedConversations.contains(conversationId))
+        if (!allowedConversations.contains(conversationId) ||
+            seenMessages.contains(messageId))
             continue;
 
+        seenMessages.insert(messageId);
+
+        const int authorId = relationId(message.author);
+        const QString rawText = textValue(message.text);
+        const ParsedMessageText parsed = parseMessageText(rawText);
+        const QVariantMap attachment =
+            serializeAttachment(parsed.mediaId, authorId);
+
         QVariantMap item;
-        item["id"] = message.key().get();
+        item["id"] = messageId;
         item["conversationId"] = conversationId;
-        item["authorId"] = relationId(message.author);
-        item["text"] = textValue(message.text);
+        item["authorId"] = authorId;
+        item["text"] = attachment.isEmpty() ? rawText : parsed.caption;
+        item["attachment"] = attachment;
         item["time"] = timeToMilliseconds(message.time);
         item["edited"] = boolValue(message.edited);
         item["deleted"] = boolValue(message.deleted);
         item["replyToId"] = relationId(message.replyTo);
         item["reactions"] = reactions.value(message.key().get());
 
+        // État de lecture personnel déduit uniquement de lastReadAt persisté.
+        // Aucune confirmation de lecture n'est inventée pour ses propres messages
+        // ni lorsque la date de lecture est absente ou illisible.
+        QString readState;
+        const qint64 messageTime = strictTimestamp(message.time);
+        const qint64 lastReadAt = lastReadByConversation.value(conversationId, 0);
+        if (!boolValue(message.deleted) &&
+            relationId(message.author) != m_currentUserId &&
+            messageTime > 0 && lastReadAt > 0) {
+            readState = messageTime > lastReadAt
+                            ? QStringLiteral("unread")
+                            : QStringLiteral("read");
+        }
+        item["readState"] = readState;
+
         result.append(item);
     }
+
+    return result;
+}
+
+QVariantList MessagingBridge::searchMessages(const QString &query)
+{
+    QVariantList result;
+    const QString needle = query.trimmed();
+
+    // Recherche vide : aucun résultat (ne pas exposer toute la messagerie).
+    if (needle.isEmpty() || !requireAuthenticatedUser())
+        return result;
+
+    QHash<int, QString> conversationTitles;
+    const QVariantList conversations = loadConversations();
+    for (const QVariant &entry : conversations) {
+        const QVariantMap conv = entry.toMap();
+        conversationTitles.insert(conv.value("id").toInt(),
+                                  conv.value("title").toString());
+    }
+
+    const auto summaries = loadUserSummaries();
+    QSet<int> seenMessages;
+
+    // loadMessages() applique déjà le filtre d'appartenance et déduplique les
+    // messages ; la comparaison en mémoire évite toute interpolation SQL.
+    const QVariantList messages = loadMessages();
+    for (const QVariant &entry : messages) {
+        QVariantMap message = entry.toMap();
+        const int messageId = message.value("id").toInt();
+
+        if (messageId <= 0 || seenMessages.contains(messageId) ||
+            message.value("deleted").toBool())
+            continue;
+
+        if (!message.value("text").toString().contains(
+                needle, Qt::CaseInsensitive))
+            continue;
+
+        seenMessages.insert(messageId);
+
+        const int conversationId = message.value("conversationId").toInt();
+        const int authorId = message.value("authorId").toInt();
+        const UserSummary author = summaries.value(authorId);
+
+        message["conversationTitle"] =
+            conversationTitles.value(conversationId, QString::number(conversationId));
+        message["authorName"] = author.displayName.isEmpty()
+                                    ? QStringLiteral("Utilisateur %1").arg(authorId)
+                                    : author.displayName;
+
+        result.append(message);
+    }
+
+    std::sort(result.begin(), result.end(),
+              [](const QVariant &a, const QVariant &b) {
+                  const QVariantMap ma = a.toMap();
+                  const QVariantMap mb = b.toMap();
+                  const qint64 ta = ma.value("time").toLongLong();
+                  const qint64 tb = mb.value("time").toLongLong();
+                  if (ta != tb)
+                      return ta > tb;
+                  return ma.value("id").toInt() > mb.value("id").toInt();
+              });
 
     return result;
 }
@@ -1112,13 +2035,11 @@ bool MessagingBridge::addMessage(int conversationId,
         return false;
     }
 
+    QString txError;
     try {
         auto conversation = Conversation::tms.getByKey(conversationId);
 
-        const QString conversationType = textValue(conversation.type);
-
-        if ((conversationType == QStringLiteral("channel") ||
-             boolValue(conversation.onlyAdminsCanPost))) {
+        if (boolValue(conversation.onlyAdminsCanPost)) {
             const int memberId = findMember(conversationId, m_currentUserId);
             if (memberId <= 0) {
                 setError(QStringLiteral("Membre introuvable."));
@@ -1133,6 +2054,12 @@ bool MessagingBridge::addMessage(int conversationId,
                 setError(QStringLiteral("Seuls les administrateurs peuvent publier ici."));
                 return false;
             }
+        }
+
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
+            return false;
         }
 
         auto author = User::tms.getByKey(m_currentUserId);
@@ -1155,6 +2082,7 @@ bool MessagingBridge::addMessage(int conversationId,
         }
 
         if (message.create() <= 0) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible d'enregistrer le message."));
             return false;
         }
@@ -1174,20 +2102,176 @@ bool MessagingBridge::addMessage(int conversationId,
                 continue;
 
             member.unread = intValue(member.unread) + 1;
-            member.update();
+            if (member.update() <= 0) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de mettre à jour le compteur des membres."));
+                return false;
+            }
         }
 
         conversation.updatedAt = nowTime();
-        conversation.update();
+        if (conversation.update() <= 0) {
+            transaction.rollback();
+            setError(QStringLiteral("Impossible de mettre à jour la conversation."));
+            return false;
+        }
+
+        if (!transaction.commit()) {
+            setError(txError);
+            return false;
+        }
 
         clearError();
+        emit messagesChanged();
+        emit conversationsChanged();
         return true;
     } catch (const std::exception &e) {
-        setError(QString::fromUtf8(e.what()));
+        setError(txError.isEmpty()
+                     ? QString::fromUtf8(e.what())
+                     : txError + QStringLiteral(" (") +
+                           QString::fromUtf8(e.what()) + QStringLiteral(")"));
         return false;
     } catch (...) {
-        setError(QStringLiteral("Erreur lors de l'envoi du message."));
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Erreur lors de l'envoi du message.")
+                     : txError);
         return false;
+    }
+}
+
+int MessagingBridge::sendAttachment(int conversationId,
+                                    const QString &filePath,
+                                    const QString &caption)
+{
+    if (!requireAuthenticatedUser())
+        return 0;
+
+    if (!isConversationMember(conversationId)) {
+        setError(QStringLiteral("Vous ne faites pas partie de cette conversation."));
+        return 0;
+    }
+
+    Ngoma::MediaStorage::StoredMedia stored;
+    QString storageError;
+    bool copiedNewFile = false;
+    if (!Ngoma::MediaStorage::storeAttachment(
+            filePath, m_currentUserId, stored, storageError,
+            &copiedNewFile)) {
+        setError(storageError);
+        return 0;
+    }
+
+    const QString storedPath = Ngoma::MediaStorage::localPathOf(stored.storageUrl);
+
+    QString txError;
+    try {
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            if (copiedNewFile)
+                QFile::remove(storedPath);
+            setError(txError);
+            return 0;
+        }
+
+        const auto rollbackAndFail = [&](const QString &message) {
+            transaction.rollback();
+            if (copiedNewFile)
+                QFile::remove(storedPath);
+            setError(message);
+            return 0;
+        };
+
+        auto conversation = Conversation::tms.getByKey(conversationId);
+        if (conversation.key().get() <= 0)
+            return rollbackAndFail(QStringLiteral("Conversation introuvable."));
+
+        if (boolValue(conversation.onlyAdminsCanPost)) {
+            const int memberId = findMember(conversationId, m_currentUserId);
+            if (memberId <= 0)
+                return rollbackAndFail(QStringLiteral("Membre introuvable."));
+
+            auto member = ConversationMember::tms.getByKey(memberId);
+            const QString role = textValue(member.role);
+            if (role != QStringLiteral("owner") &&
+                role != QStringLiteral("admin"))
+                return rollbackAndFail(
+                    QStringLiteral("Seuls les administrateurs peuvent publier ici."));
+        }
+
+        auto author = User::tms.getByKey(m_currentUserId);
+        if (author.key().get() <= 0)
+            return rollbackAndFail(QStringLiteral("Auteur introuvable."));
+
+        Media media;
+        media.owner = author;
+        media.fileName = stored.fileName.toStdString();
+        media.storagePath = stored.storageUrl.toStdString();
+        media.mimeType = stored.mimeType.toStdString();
+        media.mediaType = stored.mediaType.toStdString();
+        media.sizeBytes = static_cast<int>(stored.sizeBytes);
+        media.createdAt = nowTime();
+
+        if (media.create() <= 0)
+            return rollbackAndFail(QStringLiteral("Impossible d'enregistrer le média."));
+
+        Message message;
+        message.conversation = conversation;
+        message.author = author;
+        message.text =
+            composeMessageText(media.key().get(), caption).toStdString();
+        message.time = nowTime();
+        message.edited = false;
+        message.deleted = false;
+
+        if (message.create() <= 0)
+            return rollbackAndFail(QStringLiteral("Impossible d'enregistrer la pièce jointe."));
+
+        const int messageId = message.key().get();
+
+        auto members = ConversationMember::tms.all();
+        for (size_t i = 0; i < members.size(); ++i) {
+            auto &member = members.get(i);
+            if (relationId(member.conversation) != conversationId ||
+                relationId(member.user) == m_currentUserId)
+                continue;
+
+            member.unread = intValue(member.unread) + 1;
+            if (member.update() <= 0)
+                return rollbackAndFail(
+                    QStringLiteral("Impossible de mettre à jour le compteur des membres."));
+        }
+
+        conversation.updatedAt = nowTime();
+        if (conversation.update() <= 0)
+            return rollbackAndFail(
+                QStringLiteral("Impossible de mettre à jour la conversation."));
+
+        if (!transaction.commit()) {
+            if (copiedNewFile)
+                QFile::remove(storedPath);
+            setError(txError);
+            return 0;
+        }
+
+        clearError();
+        emit messagesChanged();
+        emit conversationsChanged();
+        return messageId;
+    } catch (const std::exception &e) {
+        if (copiedNewFile)
+            QFile::remove(storedPath);
+        setError(txError.isEmpty()
+                     ? QString::fromUtf8(e.what())
+                     : txError + QStringLiteral(" (") +
+                           QString::fromUtf8(e.what()) + QStringLiteral(")"));
+        return 0;
+    } catch (...) {
+        if (copiedNewFile)
+            QFile::remove(storedPath);
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Erreur lors de l'envoi de la pièce jointe.")
+                     : txError);
+        return 0;
     }
 }
 
@@ -1207,27 +2291,40 @@ bool MessagingBridge::editMessage(int id, const QString &text)
         auto message = Message::tms.getByKey(id);
 
         if (message.key().get() <= 0 ||
+            !isConversationMember(relationId(message.conversation)) ||
             relationId(message.author) != m_currentUserId ||
             boolValue(message.deleted)) {
             setError(QStringLiteral("Modification non autorisée."));
             return false;
         }
 
+        const ParsedMessageText parsed =
+            parseMessageText(textValue(message.text));
+        const bool hasValidAttachment =
+            parsed.mediaId > 0 &&
+            !serializeAttachment(parsed.mediaId, relationId(message.author))
+                 .isEmpty();
+        const QString newText = hasValidAttachment
+                                    ? composeMessageText(parsed.mediaId, cleanText)
+                                    : cleanText;
+
         // Aucun changement : ne pas toucher au message.
-        if (textValue(message.text) == cleanText) {
+        if (textValue(message.text) == newText) {
             clearError();
             return true;
         }
 
-        message.text = cleanText.toStdString();
+        message.text = newText.toStdString();
         message.edited = true;
 
         const bool ok = message.update() > 0;
 
         if (!ok)
             setError(QStringLiteral("Impossible de modifier le message."));
-        else
+        else {
             clearError();
+            emit messagesChanged();
+        }
 
         return ok;
     } catch (...) {
@@ -1241,28 +2338,56 @@ bool MessagingBridge::removeMessage(int id)
     if (!requireAuthenticatedUser())
         return false;
 
+    QString txError;
     try {
         auto message = Message::tms.getByKey(id);
 
         if (message.key().get() <= 0 ||
-            relationId(message.author) != m_currentUserId) {
+            !isConversationMember(relationId(message.conversation)) ||
+            relationId(message.author) != m_currentUserId ||
+            boolValue(message.deleted)) {
             setError(QStringLiteral("Suppression non autorisée."));
             return false;
+        }
+
+        SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
+            return false;
+        }
+
+        // Les réactions d'un message supprimé ne doivent plus subsister.
+        auto reactions = Reaction::tms.all();
+        for (size_t i = 0; i < reactions.size(); ++i) {
+            auto reaction = reactions.get(i);
+            if (relationId(reaction.message) == id && reaction.del() <= 0) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de nettoyer les réactions du message."));
+                return false;
+            }
         }
 
         message.text = std::string{};
         message.deleted = true;
 
-        const bool ok = message.update() > 0;
-
-        if (!ok)
+        if (message.update() <= 0) {
+            transaction.rollback();
             setError(QStringLiteral("Impossible de supprimer le message."));
-        else
-            clearError();
+            return false;
+        }
 
-        return ok;
+        if (!transaction.commit()) {
+            setError(txError);
+            return false;
+        }
+
+        clearError();
+        emit messagesChanged();
+        return true;
     } catch (...) {
-        setError(QStringLiteral("Erreur lors de la suppression du message."));
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Erreur lors de la suppression du message.")
+                     : txError);
         return false;
     }
 }
@@ -1293,6 +2418,11 @@ bool MessagingBridge::reactMessage(int id, const QString &emoji)
             return false;
         }
 
+        if (boolValue(message.deleted)) {
+            setError(QStringLiteral("Impossible de réagir à un message supprimé."));
+            return false;
+        }
+
         auto reactions = Reaction::tms.all();
 
         for (size_t i = 0; i < reactions.size(); ++i) {
@@ -1303,14 +2433,21 @@ bool MessagingBridge::reactMessage(int id, const QString &emoji)
                 continue;
 
             if (textValue(reaction.emoji) == cleanEmoji) {
-                reaction.del();
+                if (reaction.del() <= 0) {
+                    setError(QStringLiteral("Impossible de retirer la réaction."));
+                    return false;
+                }
             } else {
                 reaction.emoji = cleanEmoji.toStdString();
                 reaction.time = nowTime();
-                reaction.update();
+                if (reaction.update() <= 0) {
+                    setError(QStringLiteral("Impossible de modifier la réaction."));
+                    return false;
+                }
             }
 
             clearError();
+            emit messagesChanged();
             return true;
         }
 
@@ -1326,8 +2463,10 @@ bool MessagingBridge::reactMessage(int id, const QString &emoji)
 
         if (!ok)
             setError(QStringLiteral("Impossible d'enregistrer la réaction."));
-        else
+        else {
             clearError();
+            emit messagesChanged();
+        }
 
         return ok;
     } catch (...) {
@@ -1341,37 +2480,46 @@ bool MessagingBridge::reactMessage(int id, const QString &emoji)
 // ETAT DU MEMBRE DANS UNE CONVERSATION
 // ============================================================
 
-void MessagingBridge::markRead(int conversationId)
+bool MessagingBridge::markRead(int conversationId)
 {
     if (!requireAuthenticatedUser())
-        return;
-
-    const int memberId = findMember(conversationId, m_currentUserId);
-
-    if (memberId <= 0)
-        return;
-
-    try {
-        auto member = ConversationMember::tms.getByKey(memberId);
-        member.unread = 0;
-        member.lastReadAt = nowTime();
-        member.update();
-        clearError();
-    } catch (...) {
-        setError(QStringLiteral("Impossible de marquer la conversation comme lue."));
-    }
-}
-
-void MessagingBridge::markUnread(int conversationId)
-{
-    if (!requireAuthenticatedUser())
-        return;
+        return false;
 
     const int memberId = findMember(conversationId, m_currentUserId);
 
     if (memberId <= 0) {
         setError(QStringLiteral("Conversation inaccessible."));
-        return;
+        return false;
+    }
+
+    try {
+        auto member = ConversationMember::tms.getByKey(memberId);
+        member.unread = 0;
+        member.lastReadAt = nowTime();
+        if (member.update() <= 0) {
+            setError(QStringLiteral("Impossible de marquer la conversation comme lue."));
+            return false;
+        }
+        clearError();
+        emit conversationsChanged();
+        emit messagesChanged();
+        return true;
+    } catch (...) {
+        setError(QStringLiteral("Impossible de marquer la conversation comme lue."));
+        return false;
+    }
+}
+
+bool MessagingBridge::markUnread(int conversationId)
+{
+    if (!requireAuthenticatedUser())
+        return false;
+
+    const int memberId = findMember(conversationId, m_currentUserId);
+
+    if (memberId <= 0) {
+        setError(QStringLiteral("Conversation inaccessible."));
+        return false;
     }
 
     try {
@@ -1381,44 +2529,72 @@ void MessagingBridge::markUnread(int conversationId)
         if (intValue(member.unread) <= 0)
             member.unread = 1;
 
-        member.update();
+        if (member.update() <= 0) {
+            setError(QStringLiteral("Impossible de marquer la conversation comme non lue."));
+            return false;
+        }
         clearError();
+        emit conversationsChanged();
+        emit messagesChanged();
+        return true;
     } catch (...) {
         setError(QStringLiteral("Impossible de marquer la conversation comme non lue."));
+        return false;
     }
 }
 
-void MessagingBridge::incrementUnread(int conversationId)
+bool MessagingBridge::incrementUnread(int conversationId)
 {
     if (!requireAuthenticatedUser())
-        return;
-
-    const int memberId = findMember(conversationId, m_currentUserId);
-
-    if (memberId <= 0)
-        return;
-
-    try {
-        auto member = ConversationMember::tms.getByKey(memberId);
-        member.unread = intValue(member.unread) + 1;
-        member.update();
-    } catch (...) {
-        setError(QStringLiteral("Impossible de mettre à jour les messages non lus."));
-    }
-}
-
-void MessagingBridge::setConvFlag(int conversationId,
-                                  const QString &column,
-                                  bool value)
-{
-    if (!requireAuthenticatedUser())
-        return;
+        return false;
 
     const int memberId = findMember(conversationId, m_currentUserId);
 
     if (memberId <= 0) {
         setError(QStringLiteral("Conversation inaccessible."));
-        return;
+        return false;
+    }
+
+    try {
+        auto member = ConversationMember::tms.getByKey(memberId);
+        member.unread = intValue(member.unread) + 1;
+        if (member.update() <= 0) {
+            setError(QStringLiteral("Impossible de mettre à jour les messages non lus."));
+            return false;
+        }
+        clearError();
+        emit conversationsChanged();
+        emit messagesChanged();
+        return true;
+    } catch (...) {
+        setError(QStringLiteral("Impossible de mettre à jour les messages non lus."));
+        return false;
+    }
+}
+
+bool MessagingBridge::setConvFlag(int conversationId,
+                                  const QString &column,
+                                  bool value)
+{
+    if (!requireAuthenticatedUser())
+        return false;
+
+    // Liste blanche stricte : aucun nom de colonne dynamique n'est accepté.
+    const bool allowedColumn =
+        column == QStringLiteral("pinned") ||
+        column == QStringLiteral("muted") ||
+        column == QStringLiteral("archived");
+
+    if (!allowedColumn) {
+        setError(QStringLiteral("Option de conversation inconnue."));
+        return false;
+    }
+
+    const int memberId = findMember(conversationId, m_currentUserId);
+
+    if (memberId <= 0) {
+        setError(QStringLiteral("Conversation inaccessible."));
+        return false;
     }
 
     try {
@@ -1428,17 +2604,19 @@ void MessagingBridge::setConvFlag(int conversationId,
             member.pinned = value;
         else if (column == QStringLiteral("muted"))
             member.muted = value;
-        else if (column == QStringLiteral("archived"))
+        else
             member.archived = value;
-        else {
-            setError(QStringLiteral("Option de conversation inconnue."));
-            return;
-        }
 
-        member.update();
+        if (member.update() <= 0) {
+            setError(QStringLiteral("Impossible de modifier les paramètres de la conversation."));
+            return false;
+        }
         clearError();
+        emit conversationsChanged();
+        return true;
     } catch (...) {
         setError(QStringLiteral("Impossible de modifier les paramètres de la conversation."));
+        return false;
     }
 }
 
@@ -1644,6 +2822,8 @@ void MessagingBridge::migrateLegacyMessages()
                 if (migrationOk) {
                     settings.setValue(marker, true);
                     clearError();
+                    emit conversationsChanged();
+                    emit messagesChanged();
                     qInfo() << "Migration de la messagerie terminée pour l'utilisateur"
                             << m_currentUserId;
                 } else {

@@ -33,6 +33,10 @@ Item {
             Layout.alignment: Qt.AlignTop
             name: line.comment ? line.comment.author : "Utilisateur"
             size: 32
+            imageSource: {
+                var u = line.comment ? AppBridge.userById(line.comment.authorId) : null
+                return u && u.avatar ? u.avatar : ""
+            }
         }
 
         ColumnLayout {

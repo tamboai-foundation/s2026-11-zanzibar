@@ -7,6 +7,9 @@ Rectangle {
     property string name: ""
     property int size: 44
     property string imageSource: ""
+    property string failedSource: ""
+
+    onImageSourceChanged: failedSource = ""
 
     width: size
     height: size
@@ -17,15 +20,20 @@ Rectangle {
     Image {
         anchors.fill: parent
         source: avatar.imageSource
-        visible: avatar.imageSource.length > 0
+        visible: avatar.imageSource.length > 0 && avatar.failedSource !== avatar.imageSource
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: true
+        onStatusChanged: {
+            if (status === Image.Error)
+                avatar.failedSource = source
+        }
     }
 
     Label {
         anchors.centerIn: parent
-        visible: avatar.imageSource.length === 0
+        visible: avatar.imageSource.length === 0 ||
+                 avatar.failedSource === avatar.imageSource
         text: avatar.name.length
               ? avatar.name.charAt(0).toUpperCase()
               : "?"

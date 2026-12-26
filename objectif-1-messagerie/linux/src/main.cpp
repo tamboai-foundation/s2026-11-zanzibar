@@ -26,7 +26,7 @@ int main(int argc, char *argv[])
     // Initialise TModeler et la base ngoma-7.db avant de créer les bridges.
     initTModeler();
 
-    // Type encore utilisé par MockBridge.qml pour la messagerie historique.
+    // Type utilisé par AppBridge.qml pour la messagerie historique.
 
 
     // Bridge C++ de gestion des publications et interactions.
@@ -50,6 +50,8 @@ int main(int argc, char *argv[])
     // prévenu. C'est ce qui définit "l'utilisateur courant" des publications.
     QObject::connect(&accountBridge, &AccountBridge::currentUserChanged,
                      &publicationsBridge, &PublicationsBridge::setCurrentUserId);
+
+    publicationsBridge.setCurrentUserId(accountBridge.currentUserId());
 
     // AJOUT : exposé à QML sous le nom "Accounts" (import models 1.0).
     qmlRegisterSingletonInstance("models", 1, 0, "Accounts", &accountBridge);

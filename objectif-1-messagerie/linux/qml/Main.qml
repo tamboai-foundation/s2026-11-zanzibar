@@ -15,7 +15,7 @@ Window {
     Timer {
         interval: 900
         running: true
-        onTriggered: root.phase = MockBridge.restoreSession() ? "home" : "auth"
+        onTriggered: root.phase = "auth"
     }
 
     Loader {
@@ -25,5 +25,5 @@ Window {
 
     Component { id: splash; SplashScreen {} }
     Component { id: auth; AuthScreen { onDone: root.phase = "home" } }
-    Component { id: home; AppShell { onLogout: { MockBridge.logout(); root.phase = "auth" } } }
+    Component { id: home; AppShell { onLogout: { AppBridge.logout(); root.phase = "auth" } } }
 }

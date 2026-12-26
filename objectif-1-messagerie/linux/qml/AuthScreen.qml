@@ -45,8 +45,8 @@ Rectangle {
                 background: Rectangle { radius: 12; color: submit.down ? Theme.brandDark : Theme.brand }
                 onClicked: {
                     var u = page.registering
-                            ? MockBridge.register(nameField.text, idField.text, pwdField.text)
-                            : MockBridge.login(idField.text, pwdField.text)
+                            ? AppBridge.register(nameField.text, idField.text, pwdField.text)
+                            : AppBridge.login(idField.text, pwdField.text)
                     if (u) page.done()   // on n'entre dans l'application que si la connexion a réussi
                 }
             }
@@ -58,13 +58,12 @@ Rectangle {
                 onClicked: page.registering = !page.registering
             }
             Label {
-                visible: MockBridge.lastError !== ""
-                text: MockBridge.lastError
+                visible: AppBridge.lastError !== ""
+                text: AppBridge.lastError
                 color: "#c0392b"
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
-            Label { text: "Compte de démonstration : demo@ngoma.local / demo1234"; color: Theme.grey; font.pixelSize: 12 }
         }
     }
 }

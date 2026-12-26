@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtMultimedia
+import models 1.0
 
-// Fil de vidéos façon TikTok (M1 SI, module 3) : défilement vertical page par page, publier, aimer, commenter,
-// modifier et supprimer ses vidéos. La lecture vidéo n'est pas incluse : à ajouter avec Qt Multimedia sur `mediaPath` (les photos sont affichées).
+// Fil de vidéos : défilement vertical page par page, publication,
+// lecture vidéo, interactions et gestion des publications.
 Rectangle {
     id: videos
     color: "black"
@@ -75,6 +77,7 @@ Rectangle {
         delegate: Rectangle {
             id: page
             required property var modelData
+            property bool activePage: ListView.isCurrentItem
             width: feed.width
             height: feed.height
             gradient: Gradient {
@@ -82,24 +85,105 @@ Rectangle {
                 GradientStop { position: 1.0; color: videos.gradients[page.modelData.id % 5][1] }
             }
 
+            onActivePageChanged: {
+                if (videoContainer.visible) {
+                    if (activePage)
+                        videoPlayer.play()
+                    else
+                        videoPlayer.pause()
+                }
+            }
+
+            Component.onCompleted: {
+                if (activePage && videoContainer.visible)
+                    videoPlayer.play()
+            }
+
             Column {
                 anchors.centerIn: parent
                 width: parent.width - 200
                 spacing: 8
                 Image {
+                    id: mediaPreview
+                    property string failedSource: ""
                     width: parent.width
                     height: visible ? Math.min(implicitHeight, 420) : 0
-                    visible: page.modelData.mediaPath !== "" && videos.isImage(page.modelData.mediaPath)
+                    visible: page.modelData.mediaPath !== "" &&
+                             page.modelData.mediaExists !== false &&
+                             videos.isImage(page.modelData.mediaPath) &&
+                             failedSource !== page.modelData.mediaPath
                     source: visible ? page.modelData.mediaPath : ""
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
+                    onStatusChanged: {
+                        if (status === Image.Error && source.length > 0)
+                            failedSource = source
+                    }
                 }
                 Label {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
-                    visible: page.modelData.mediaPath !== "" && !videos.isImage(page.modelData.mediaPath)
+                    visible: page.modelData.mediaPath !== "" &&
+                             (page.modelData.mediaExists === false ||
+                              mediaPreview.failedSource === page.modelData.mediaPath)
                     color: "white"
-                    text: "🎬 " + videos.fileName(page.modelData.mediaPath)
+                    text: "Média absent ou inaccessible"
+                }
+                Item {
+                    id: videoContainer
+                    width: parent.width
+                    height: visible ? 420 : 0
+                    visible: page.modelData.mediaPath !== "" &&
+                             page.modelData.mediaExists !== false &&
+                             (page.modelData.mediaType === "VIDEO" ||
+                              String(page.modelData.mimeType).indexOf("video/") === 0)
+
+                    MediaPlayer {
+                        id: videoPlayer
+                        source: videoContainer.visible
+                                ? page.modelData.mediaPath : ""
+                        videoOutput: videoOutput
+                        audioOutput: AudioOutput {
+                            muted: true
+                        }
+
+                        onErrorOccurred: function(error, errorString) {
+                            console.warn("Erreur de lecture vidéo :",
+                                         errorString)
+                        }
+                    }
+
+                    VideoOutput {
+                        id: videoOutput
+                        anchors.fill: parent
+                        fillMode: VideoOutput.PreserveAspectFit
+                    }
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 54
+                        height: 54
+                        radius: 27
+                        color: "#88000000"
+                        visible: videoPlayer.playbackState !== MediaPlayer.PlayingState
+
+                        Label {
+                            anchors.centerIn: parent
+                            color: "white"
+                            font.pixelSize: 25
+                            text: "▶"
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (videoPlayer.playbackState === MediaPlayer.PlayingState)
+                                videoPlayer.pause()
+                            else
+                                videoPlayer.play()
+                        }
+                    }
                 }
                 Label {
                     width: parent.width
@@ -127,7 +211,14 @@ Rectangle {
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 20
                     spacing: 8
-                    Avatar { name: page.modelData.author; size: 32 }
+                    Avatar {
+                        name: page.modelData.author
+                        size: 32
+                        imageSource: {
+                            var u = AppBridge.userById(page.modelData.authorId)
+                            return u && u.avatar ? u.avatar : ""
+                        }
+                    }
                     Label { anchors.verticalCenter: parent.verticalCenter; color: "white"; font.bold: true; text: page.modelData.author }
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
@@ -150,7 +241,7 @@ Rectangle {
                     Label {
                         anchors.horizontalCenter: parent.horizontalCenter
                         font.pixelSize: 30
-                        text: page.modelData.liked ? "❤️" : "🤍"
+                        text: page.modelData.likedByMe ? "❤️" : "🤍"
                         MouseArea {
                             anchors.fill: parent
                             enabled: PublicationsBridge.currentUserId > 0
@@ -233,23 +324,7 @@ Rectangle {
             }
         }
 
-        ToolButton {
-            anchors.right: parent.right
-            anchors.rightMargin: 6
-            anchors.verticalCenter: parent.verticalCenter
-            text: "⋮"
-            font.pixelSize: 25
-            onClicked: channelMenu.open()
-        }
-    }
 
-    Menu {
-        id: channelMenu
-
-        MenuItem {
-            text: "Créer une chaîne"
-            onTriggered: channelDialog.open()
-        }
     }
 
     Connections {
@@ -266,6 +341,24 @@ Rectangle {
 
         function onCurrentUserChanged() {
             videos.reloadFeed()
+        }
+    }
+
+    Connections {
+        target: AppBridge
+
+        function onUserChanged() {
+            videos.reloadFeed()
+        }
+    }
+
+    Connections {
+        target: Accounts
+
+        function onProfileUpdated(userId) {
+            videos.reloadFeed()
+            if (videos.commentsFor !== 0)
+                panel.reloadComments()
         }
     }
 
@@ -425,69 +518,6 @@ Rectangle {
         }
     }
 
-
-    // Création d'une chaîne depuis le menu des publications
-    Dialog {
-        id: channelDialog
-        title: "Créer une chaîne"
-        modal: true
-        anchors.centerIn: parent
-        standardButtons: Dialog.Ok | Dialog.Cancel
-
-        ColumnLayout {
-            width: 320
-            spacing: 10
-
-            TextField {
-                id: channelName
-                Layout.fillWidth: true
-                placeholderText: "Nom de la chaîne"
-            }
-
-            TextField {
-                id: channelDescription
-                Layout.fillWidth: true
-                placeholderText: "Description"
-            }
-
-            CheckBox {
-                id: channelPublic
-                text: "Chaîne publique"
-                checked: true
-            }
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                font.pixelSize: 11
-                color: Theme.secondary
-                text: "Les publications dans une chaîne sont réservées aux administrateurs."
-            }
-        }
-
-        onOpened: {
-            channelName.text = ""
-            channelDescription.text = ""
-            channelPublic.checked = true
-        }
-
-        onAccepted: {
-            if (channelName.text.trim() === "") {
-                videos.errorMessage = "Le nom de la chaîne est obligatoire."
-                return
-            }
-
-            var id = MockBridge.createChannel(
-                channelName.text.trim(),
-                channelDescription.text.trim(),
-                channelPublic.checked
-            )
-
-            if (id <= 0) {
-                videos.errorMessage = MockBridge.lastError || "Impossible de créer la chaîne."
-            }
-        }
-    }
 
     FileDialog {
         id: videoFile

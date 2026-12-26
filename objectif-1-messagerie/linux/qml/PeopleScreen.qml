@@ -1,16 +1,17 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import models 1.0
 
 // Gestion des utilisateurs (M1 SI, module 1) : voir les utilisateurs, rechercher, ouvrir un profil, écrire à quelqu'un.
 Rectangle {
     id: people
     color: Theme.bg
-    signal write(string name)
+    signal write(int userId)
 
     property string query: ""
     property int selectedId: 0
-    readonly property var selectedUser: { MockBridge.user; return MockBridge.userById(selectedId) }
+    readonly property var selectedUser: { AppBridge.user; return AppBridge.userById(selectedId) }
     property var selectedPosts: []
 
 function refreshSelectedPosts() {
@@ -27,6 +28,15 @@ Connections {
 
     function onPostsChanged() {
         people.refreshSelectedPosts()
+    }
+}
+
+Connections {
+    target: Accounts
+
+    function onProfileUpdated(userId) {
+        if (people.selectedId === userId)
+            people.refreshSelectedPosts()
     }
 }
     RowLayout {
@@ -63,7 +73,10 @@ Connections {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    model: MockBridge.users(people.query)
+                    model: {
+                        AppBridge.directory
+                        return AppBridge.users(people.query)
+                    }
                     delegate: Rectangle {
                         required property var modelData
                         width: list.width
@@ -86,7 +99,7 @@ Connections {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     font.bold: true
-                                    text: modelData.name + (modelData.id === MockBridge.me ? " (vous)" : "")
+                                    text: modelData.name + (modelData.id === AppBridge.me ? " (vous)" : "")
                                 }
                                 Label {
                                     Layout.fillWidth: true
@@ -151,11 +164,11 @@ Connections {
                         }
                         Button {
                             Layout.alignment: Qt.AlignHCenter
-                            visible: !!people.selectedUser && people.selectedUser.id !== MockBridge.me
+                            visible: !!people.selectedUser && people.selectedUser.id !== AppBridge.me
                             text: "Écrire un message"
                             palette.button: Theme.brand
                             palette.buttonText: "white"
-                            onClicked: people.write(people.selectedUser.name)
+                            onClicked: people.write(people.selectedUser.id)
                         }
                     }
                 }

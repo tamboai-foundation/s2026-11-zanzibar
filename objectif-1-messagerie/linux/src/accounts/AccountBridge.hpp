@@ -24,6 +24,7 @@ public:
     Q_INVOKABLE QVariantMap registerUser(const QString &name, const QString &email,
                                          const QString &phone, const QString &password);
     Q_INVOKABLE QVariantMap login(const QString &identifier, const QString &password);
+    Q_INVOKABLE bool restoreSession();
     Q_INVOKABLE void logout();
 
     Q_INVOKABLE QVariantMap getProfile(int userId);
@@ -40,10 +41,10 @@ signals:
     // Émis à la connexion (id > 0) et à la déconnexion (id = 0).
     // Relié à PublicationsBridge::setCurrentUserId dans main.cpp.
     void currentUserChanged(int userId);
+    void profileUpdated(int userId);
 
 private:
     int m_currentUserId = 0;  // 0 = personne n'est connecté
 
     void setCurrentUser(int userId);
-    void seedDemoAccounts();
 };

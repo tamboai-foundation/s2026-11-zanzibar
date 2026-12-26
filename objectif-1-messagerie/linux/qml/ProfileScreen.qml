@@ -10,7 +10,7 @@ Rectangle {
     signal logout()
 
     property bool saved: false
-    readonly property var me: MockBridge.user
+    readonly property var me: AppBridge.user
     property string selectedAvatarPath: profile.me && profile.me.avatar
                                     ? profile.me.avatar : ""
 
@@ -99,7 +99,7 @@ Connections {
                         palette.button: Theme.brand
                         palette.buttonText: "white"
                         onClicked: {
-                            var success = MockBridge.updateProfile(
+                            var success = AppBridge.updateProfile(
                               nameField.text,
                                 bioField.text,
                                 profile.selectedAvatarPath
@@ -112,6 +112,13 @@ Connections {
                        }
                     }
                     Timer { id: savedTimer; interval: 1500; onTriggered: profile.saved = false }
+                    Label {
+                        visible: AppBridge.lastError !== ""
+                        text: AppBridge.lastError
+                        color: Theme.negative
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
                 }
             }
 
@@ -171,7 +178,10 @@ Connections {
         modal: true
         standardButtons: Dialog.Cancel | Dialog.Ok
         Label { text: "Cette action est définitive." }
-        onAccepted: { MockBridge.deleteAccount(); profile.logout() }
+        onAccepted: {
+            if (AppBridge.deleteAccount())
+                profile.logout()
+        }
     }
 FileDialog {
     id: avatarDialog

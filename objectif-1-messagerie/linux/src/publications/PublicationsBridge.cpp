@@ -1,10 +1,13 @@
 #include "PublicationsBridge.hpp"
 #include "../models.h"
 #include "../media/MediaStorage.hpp"
+#include "../core/SqliteTransaction.hpp"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QUrl>
 #include <QSet>
+#include <QHash>
 
 #include <algorithm>
 #include <chrono>
@@ -69,6 +72,50 @@ QString userDisplayName(int userId)
     }
 
     return fallback;
+}
+
+// Publications visibles : utilisateur connecté + membres de ses
+// conversations individuelles directes.
+QSet<int> visibleAuthorIds(int currentUserId)
+{
+    QSet<int> allowed;
+
+    if (currentUserId <= 0)
+        return allowed;
+
+    allowed.insert(currentUserId);
+
+    QHash<int, QSet<int>> membersByConversation;
+    auto members = ConversationMember::tms.all();
+
+    for (auto &member : members) {
+        const int conversationId = safeRelationId(member.conversation);
+        const int userId = safeRelationId(member.user);
+
+        if (conversationId > 0 && userId > 0)
+            membersByConversation[conversationId].insert(userId);
+    }
+
+    for (auto it = membersByConversation.cbegin();
+         it != membersByConversation.cend(); ++it) {
+
+        if (it.value().size() != 2 ||
+            !it.value().contains(currentUserId))
+            continue;
+
+        Conversation conversation =
+            Conversation::tms.getByKey(it.key());
+
+        if (conversation.isNull())
+            continue;
+
+        if (safeText(conversation.type).trimmed().compare(
+                QStringLiteral("direct"), Qt::CaseInsensitive) == 0) {
+            allowed.unite(it.value());
+        }
+    }
+
+    return allowed;
 }
 
 } // namespace
@@ -196,11 +243,18 @@ QVariantMap PublicationsBridge::serializePost(Post &post)
         }
     }
 
+    const QString localMediaPath =
+        Ngoma::MediaStorage::localPathOf(media);
+    const QFileInfo mediaInfo(localMediaPath);
+
     result["mediaPath"] = media;
     result["media"] = media;
     result["mediaId"] = mediaId;
     result["mimeType"] = mimeType;
     result["mediaType"] = mediaType;
+    result["mediaExists"] =
+        !media.isEmpty() && !localMediaPath.isEmpty() &&
+        mediaInfo.exists() && mediaInfo.isFile() && mediaInfo.isReadable();
 
     // Date et état de modification.
     result["time"] = safeText(post.time);
@@ -251,10 +305,17 @@ QVariantList PublicationsBridge::feed()
 {
     QVariantList result;
 
+    if (!requireAuthenticatedUser())
+        return result;
+
+    const QSet<int> allowedAuthors =
+        visibleAuthorIds(m_currentUserId);
+
     auto posts = Post::tms.all();
 
     for (auto &post : posts) {
-        if (!post.isNull()) {
+        if (!post.isNull() &&
+            allowedAuthors.contains(post.author.ref())) {
             result.append(serializePost(post));
         }
     }
@@ -292,10 +353,21 @@ QVariantList PublicationsBridge::postsByUser(int userId)
 }
 QVariantMap PublicationsBridge::postById(int postId)
 {
+    if (!requireAuthenticatedUser())
+        return {};
+
     Post post = Post::tms.getByKey(postId);
 
     if (post.isNull()) {
         setError(QStringLiteral("Publication introuvable."));
+        return {};
+    }
+
+    const QSet<int> allowedAuthors =
+        visibleAuthorIds(m_currentUserId);
+
+    if (!allowedAuthors.contains(post.author.ref())) {
+        setError(QStringLiteral("Publication inaccessible."));
         return {};
     }
 
@@ -328,61 +400,100 @@ bool PublicationsBridge::publishPost(
         return false;
     }
 
-    Post post;
-    Media createdMedia;
-    bool mediaCreated = false;
+    QString copiedFilePath;
+    bool copiedNewFile = false;
+    QString txError;
 
-    post.author = author;
-    post.caption = caption.trimmed().toStdString();
-    post.time = std::chrono::system_clock::now();
-    post.edited = false;
-
-    if (!mediaPath.trimmed().isEmpty()) {
-        Ngoma::MediaStorage::StoredMedia stored;
-        QString storageError;
-
-        if (!Ngoma::MediaStorage::storeFile(
-                mediaPath,
-                m_currentUserId,
-                false,
-                stored,
-                storageError)) {
-            setError(storageError);
+    try {
+        ngoma::SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
             return false;
         }
 
-        createdMedia.owner = author;
-        createdMedia.fileName = stored.fileName.toStdString();
-        createdMedia.storagePath = stored.storageUrl.toStdString();
-        createdMedia.mimeType = stored.mimeType.toStdString();
-        createdMedia.mediaType = stored.mediaType.toStdString();
-        createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
-        createdMedia.createdAt = std::chrono::system_clock::now();
+        const auto rollbackAndFail = [&](const QString &message) -> bool {
+            transaction.rollback();
+            // Compensation limitée au fichier créé par cette opération :
+            // jamais le fichier source ni un fichier préexistant/partagé.
+            if (copiedNewFile && !copiedFilePath.isEmpty())
+                QFile::remove(copiedFilePath);
+            setError(message);
+            return false;
+        };
 
-        if (!createdMedia.create()) {
-            setError(QStringLiteral("Impossible de créer le média."));
+        Post post;
+        post.author = author;
+        post.caption = caption.trimmed().toStdString();
+        post.time = std::chrono::system_clock::now();
+        post.edited = false;
+
+        if (!mediaPath.trimmed().isEmpty()) {
+            Ngoma::MediaStorage::StoredMedia stored;
+            QString storageError;
+
+            if (!Ngoma::MediaStorage::storeFile(
+                    mediaPath,
+                    m_currentUserId,
+                    false,
+                    stored,
+                    storageError,
+                    &copiedNewFile)) {
+                return rollbackAndFail(storageError);
+            }
+
+            copiedFilePath =
+                Ngoma::MediaStorage::localPathOf(stored.storageUrl);
+
+            Media createdMedia;
+            createdMedia.owner = author;
+            createdMedia.fileName = stored.fileName.toStdString();
+            createdMedia.storagePath = stored.storageUrl.toStdString();
+            createdMedia.mimeType = stored.mimeType.toStdString();
+            createdMedia.mediaType = stored.mediaType.toStdString();
+            createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
+            createdMedia.createdAt = std::chrono::system_clock::now();
+
+            if (createdMedia.create() <= 0)
+                return rollbackAndFail(
+                    QStringLiteral("Impossible de créer le média."));
+
+            post.media = createdMedia;
+
+            // Compatibilité avec les anciennes versions de NGoma.
+            post.mediaPath = stored.storageUrl.toStdString();
+        }
+
+        if (post.create() <= 0)
+            return rollbackAndFail(
+                QStringLiteral("Échec de la création de la publication."));
+
+        if (!transaction.commit()) {
+            if (copiedNewFile && !copiedFilePath.isEmpty())
+                QFile::remove(copiedFilePath);
+            setError(txError.isEmpty()
+                         ? QStringLiteral("Échec de la création de la publication.")
+                         : txError);
             return false;
         }
 
-        mediaCreated = true;
-
-        post.media = createdMedia;
-
-        // Compatibilité avec les anciennes versions de NGoma.
-        post.mediaPath = stored.storageUrl.toStdString();
-    }
-
-    if (!post.create()) {
-        if (mediaCreated)
-            createdMedia.del();
-
-        setError(QStringLiteral(
-            "Échec de la création de la publication."));
+        emit postsChanged();
+        return true;
+    } catch (const std::exception &e) {
+        if (copiedNewFile && !copiedFilePath.isEmpty())
+            QFile::remove(copiedFilePath);
+        setError(txError.isEmpty()
+                     ? QString::fromUtf8(e.what())
+                     : txError + QStringLiteral(" (") +
+                           QString::fromUtf8(e.what()) + QStringLiteral(")"));
+        return false;
+    } catch (...) {
+        if (copiedNewFile && !copiedFilePath.isEmpty())
+            QFile::remove(copiedFilePath);
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Échec de la création de la publication.")
+                     : txError);
         return false;
     }
-
-    emit postsChanged();
-    return true;
 }
 // ============================================================
 // PUBLICATIONS : MODIFICATION
@@ -428,68 +539,103 @@ bool PublicationsBridge::editPost(
     const QString oldPath = safeText(post.mediaPath);
     const QString requestedPath = mediaPath.trimmed();
 
-    Media createdMedia;
-    bool mediaCreated = false;
+    QString copiedFilePath;
+    bool copiedNewFile = false;
+    QString txError;
 
-    // Créer un nouveau média uniquement si nécessaire.
-    if (!requestedPath.isEmpty() &&
-        (requestedPath != oldPath || currentMediaId <= 0)) {
-
-        Ngoma::MediaStorage::StoredMedia stored;
-        QString storageError;
-
-        if (!Ngoma::MediaStorage::storeFile(
-                requestedPath,
-                m_currentUserId,
-                false,
-                stored,
-                storageError)) {
-            setError(storageError);
+    try {
+        ngoma::SqliteTransaction transaction(&txError);
+        if (!transaction.isActive()) {
+            setError(txError);
             return false;
         }
 
-        User author = User::tms.getByKey(m_currentUserId);
+        const auto rollbackAndFail = [&](const QString &message) -> bool {
+            transaction.rollback();
+            // Compensation limitée au fichier créé par cette opération :
+            // jamais le fichier source ni un fichier préexistant/partagé.
+            if (copiedNewFile && !copiedFilePath.isEmpty())
+                QFile::remove(copiedFilePath);
+            setError(message);
+            return false;
+        };
 
-        if (author.isNull()) {
-            setError(QStringLiteral("Auteur introuvable."));
+        // Créer un nouveau média uniquement si nécessaire.
+        if (!requestedPath.isEmpty() &&
+            (requestedPath != oldPath || currentMediaId <= 0)) {
+
+            Ngoma::MediaStorage::StoredMedia stored;
+            QString storageError;
+
+            if (!Ngoma::MediaStorage::storeFile(
+                    requestedPath,
+                    m_currentUserId,
+                    false,
+                    stored,
+                    storageError,
+                    &copiedNewFile)) {
+                return rollbackAndFail(storageError);
+            }
+
+            copiedFilePath =
+                Ngoma::MediaStorage::localPathOf(stored.storageUrl);
+
+            User author = User::tms.getByKey(m_currentUserId);
+
+            if (author.isNull())
+                return rollbackAndFail(QStringLiteral("Auteur introuvable."));
+
+            Media createdMedia;
+            createdMedia.owner = author;
+            createdMedia.fileName = stored.fileName.toStdString();
+            createdMedia.storagePath = stored.storageUrl.toStdString();
+            createdMedia.mimeType = stored.mimeType.toStdString();
+            createdMedia.mediaType = stored.mediaType.toStdString();
+            createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
+            createdMedia.createdAt = std::chrono::system_clock::now();
+
+            if (createdMedia.create() <= 0)
+                return rollbackAndFail(
+                    QStringLiteral("Impossible de créer le média."));
+
+            post.media = createdMedia;
+            post.mediaPath = stored.storageUrl.toStdString();
+        }
+
+        post.caption = caption.trimmed().toStdString();
+        post.time = std::chrono::system_clock::now();
+        post.edited = true;
+
+        if (post.update() <= 0)
+            return rollbackAndFail(QStringLiteral("Échec de la modification."));
+
+        if (!transaction.commit()) {
+            if (copiedNewFile && !copiedFilePath.isEmpty())
+                QFile::remove(copiedFilePath);
+            setError(txError.isEmpty()
+                         ? QStringLiteral("Échec de la modification.")
+                         : txError);
             return false;
         }
 
-        createdMedia.owner = author;
-        createdMedia.fileName = stored.fileName.toStdString();
-        createdMedia.storagePath = stored.storageUrl.toStdString();
-        createdMedia.mimeType = stored.mimeType.toStdString();
-        createdMedia.mediaType = stored.mediaType.toStdString();
-        createdMedia.sizeBytes = static_cast<int>(stored.sizeBytes);
-        createdMedia.createdAt = std::chrono::system_clock::now();
-
-        if (!createdMedia.create()) {
-            setError(QStringLiteral("Impossible de créer le média."));
-            return false;
-        }
-
-        mediaCreated = true;
-
-        post.media = createdMedia;
-        post.mediaPath = stored.storageUrl.toStdString();
-    }
-
-    post.caption = caption.trimmed().toStdString();
-    post.time = std::chrono::system_clock::now();
-    post.edited = true;
-
-    if (!post.update()) {
-        // Supprimer la ligne Media créée, mais conserver le fichier :
-        // il peut être déjà utilisé ou réutilisé ailleurs.
-        if (mediaCreated)
-            createdMedia.del();
-
-        setError(QStringLiteral("Échec de la modification."));
+        emit postsChanged();
+        return true;
+    } catch (const std::exception &e) {
+        if (copiedNewFile && !copiedFilePath.isEmpty())
+            QFile::remove(copiedFilePath);
+        setError(txError.isEmpty()
+                     ? QString::fromUtf8(e.what())
+                     : txError + QStringLiteral(" (") +
+                           QString::fromUtf8(e.what()) + QStringLiteral(")"));
+        return false;
+    } catch (...) {
+        if (copiedNewFile && !copiedFilePath.isEmpty())
+            QFile::remove(copiedFilePath);
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Échec de la modification.")
+                     : txError);
         return false;
     }
-
-    emit postsChanged();
-    return true;
 }
 
 // ============================================================
@@ -516,40 +662,67 @@ bool PublicationsBridge::removePost(int postId)
         return false;
     }
 
-    // Supprimer les commentaires et leurs interactions.
-    auto comments = Comment::tms.all();
-    std::vector<int> commentIds;
-
-    for (auto &comment : comments) {
-        if (comment.post.ref() == postId) {
-            commentIds.push_back(comment.key().get());
-        }
+    QString txError;
+    ngoma::SqliteTransaction transaction(&txError);
+    if (!transaction.isActive()) {
+        setError(txError);
+        return false;
     }
 
-    for (int commentId : commentIds) {
-        if (!deleteCommentTree(commentId)) {
-            setError(QStringLiteral("Impossible de supprimer les commentaires associés."));
-            return false;
+    try {
+        // Supprimer les commentaires et leurs interactions.
+        auto comments = Comment::tms.all();
+        std::vector<int> commentIds;
+
+        for (auto &comment : comments) {
+            if (comment.post.ref() == postId) {
+                commentIds.push_back(comment.key().get());
+            }
         }
-    }
 
-    // Supprimer les likes de la publication.
-    auto likes = PostLike::tms.all();
-
-    for (auto &like : likes) {
-        if (like.post.ref() == postId) {
-            if (!like.del()) {
-                setError(QStringLiteral("Impossible de supprimer les likes."));
+        for (int commentId : commentIds) {
+            if (!deleteCommentTree(commentId)) {
+                transaction.rollback();
+                setError(QStringLiteral("Impossible de supprimer les commentaires associés."));
                 return false;
             }
         }
-    }
 
-    // Supprimer la publication.
-    Post freshPost = Post::tms.getByKey(postId);
+        // Supprimer les likes de la publication.
+        auto likes = PostLike::tms.all();
 
-    if (freshPost.isNull() || !freshPost.del()) {
-        setError(QStringLiteral("Échec de la suppression de la publication."));
+        for (auto &like : likes) {
+            if (like.post.ref() == postId) {
+                if (!like.del()) {
+                    transaction.rollback();
+                    setError(QStringLiteral("Impossible de supprimer les likes."));
+                    return false;
+                }
+            }
+        }
+
+        // Supprimer la publication.
+        Post freshPost = Post::tms.getByKey(postId);
+
+        if (freshPost.isNull() || !freshPost.del()) {
+            transaction.rollback();
+            setError(QStringLiteral("Échec de la suppression de la publication."));
+            return false;
+        }
+
+        if (!transaction.commit()) {
+            setError(txError);
+            return false;
+        }
+    } catch (const std::exception &e) {
+        transaction.rollback();
+        setError(QString::fromUtf8(e.what()));
+        return false;
+    } catch (...) {
+        transaction.rollback();
+        setError(txError.isEmpty()
+                     ? QStringLiteral("Échec de la suppression de la publication.")
+                     : txError);
         return false;
     }
 

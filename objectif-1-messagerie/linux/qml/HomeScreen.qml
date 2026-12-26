@@ -8,33 +8,53 @@ Rectangle {
     signal logout()
 
     property int selectedId: 0
+    property int focusMessageId: 0
     // « Écrire un message » depuis l'écran Personnes : ouvre la conversation de cette personne (la crée si besoin).
-    property string openChatWith: ""
+    property int openChatWith: 0
     signal chatOpened()
     onOpenChatWithChanged: {
-        if (openChatWith === "") return
+        if (openChatWith <= 0) return
         var found = null
-        for (var i = 0; i < MockBridge.conversations.length; i++)
-            if (MockBridge.conversations[i].title === openChatWith) found = MockBridge.conversations[i]
-        selectedId = found ? found.id : MockBridge.createConversation(openChatWith)
+        for (var i = 0; i < AppBridge.conversations.length; i++)
+            if (AppBridge.conversations[i].peerUserId === openChatWith) found = AppBridge.conversations[i]
+        if (found)
+            selectedId = found.id
+        else {
+            var id = AppBridge.createDirectConversation(openChatWith)
+            if (id > 0)
+                selectedId = id
+        }
         chatOpened()
     }
     property string filter: "Toutes"
     property string query: ""
+    property var searchHits: []
+
+    function refreshSearch() {
+        home.searchHits = home.query.trim().length > 0
+                          ? AppBridge.searchMessages(home.query)
+                          : []
+    }
+    onQueryChanged: home.refreshSearch()
+
+    Connections {
+        target: AppBridge
+        function onMessagesChanged() { home.refreshSearch() }
+    }
 
     // Sélection des membres du nouveau groupe
     property string groupSearch: ""
     property var groupSelectedIds: []
 
     function groupCandidates() {
-        return MockBridge.users(home.groupSearch).filter(function(u) {
-            return u.id !== MockBridge.me
+        return AppBridge.users(home.groupSearch).filter(function(u) {
+            return u.id !== AppBridge.me
         })
     }
     readonly property var filters: ["Toutes", "Non lues", "Épinglées", "Archivées"]
 
     function shown() {
-        var list = MockBridge.conversations.filter(function (c) {
+        var list = AppBridge.conversations.filter(function (c) {
             if (home.filter === "Archivées") return c.archived
             if (c.archived) return false
             if (home.filter === "Non lues") return c.unread > 0
@@ -48,9 +68,16 @@ Rectangle {
     }
 
     function conversation(id) {
-        for (var i = 0; i < MockBridge.conversations.length; i++)
-            if (MockBridge.conversations[i].id === id) return MockBridge.conversations[i]
+        for (var i = 0; i < AppBridge.conversations.length; i++)
+            if (AppBridge.conversations[i].id === id) return AppBridge.conversations[i]
         return null
+    }
+
+    function askConfirmation(id, action, message) {
+        confirmDialog.conversationId = id
+        confirmDialog.action = action
+        confirmDialog.message = message
+        confirmDialog.open()
     }
 
     function hour(t) { return Qt.formatTime(new Date(t), "HH:mm") }
@@ -72,7 +99,11 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.margins: 16
                     spacing: 10
-                    Avatar { name: MockBridge.user ? MockBridge.user.name : "?"; size: 36 }
+                    Avatar {
+                        name: AppBridge.user ? AppBridge.user.name : "?"
+                        size: 36
+                        imageSource: AppBridge.user && AppBridge.user.avatar ? AppBridge.user.avatar : ""
+                    }
                     Label { text: "Messages"; font.pixelSize: 20; font.bold: true; Layout.fillWidth: true }
                     Button { flat: true; text: "+ Nouveau"; palette.buttonText: Theme.brand; onClicked: creationMenu.open() }
                     Button { flat: true; text: "Quitter"; onClicked: home.logout() }
@@ -86,7 +117,108 @@ Rectangle {
                     onTextChanged: home.query = text
                 }
 
+                Rectangle {
+                    visible: home.query.trim().length > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.preferredHeight: visible ? 220 : 0
+                    color: Theme.bg
+                    radius: 8
+                    border.color: Theme.hairline
+                    border.width: 1
+                    clip: true
 
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            Layout.topMargin: 6
+                            Layout.bottomMargin: 4
+                            text: "Messages (" + home.searchHits.length + ")"
+                            color: Theme.secondary
+                            font.pixelSize: 12
+                        }
+
+                        ListView {
+                            id: searchResultsList
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            model: home.searchHits
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: searchResultsList.width
+                                height: 62
+                                color: "transparent"
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 2
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.conversationTitle
+                                            color: Theme.brand
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: home.hour(modelData.time)
+                                                  + (modelData.readState === "unread"
+                                                     ? " · Non lu" : "")
+                                            color: modelData.readState === "unread"
+                                                   ? Theme.brand : Theme.grey
+                                            font.pixelSize: 11
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: (modelData.authorName || "Utilisateur")
+                                              + " : " + modelData.text
+                                        color: Theme.ink
+                                        font.pixelSize: 12
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width
+                                    height: 1
+                                    color: Theme.hairline
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        home.selectedId = modelData.conversationId
+                                        home.focusMessageId = modelData.id
+                                        AppBridge.markRead(modelData.conversationId)
+                                        home.query = ""
+                                    }
+                                }
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: searchResultsList.count === 0
+                                text: "Aucun message trouvé."
+                                color: Theme.secondary
+                            }
+                        }
+                    }
+                }
 
                 Row {
                     Layout.margins: 12
@@ -120,7 +252,7 @@ Rectangle {
                         height: 70
                         color: modelData.id === home.selectedId ? Theme.brand50 : "transparent"
 
-                        readonly property var last: MockBridge.lastMessage(modelData.id)
+                        readonly property var last: AppBridge.lastMessage(modelData.id)
 
                         RowLayout {
                             anchors.fill: parent
@@ -166,8 +298,7 @@ Rectangle {
                                 if (mouse.button === Qt.RightButton) {
                                     rowMenu.popup()
                                 } else {
-                                    MockBridge.markRead(row.modelData.id)
-                                    MockBridge.reload()
+                                    AppBridge.markRead(row.modelData.id)
                                 }
                             }
                         }
@@ -181,11 +312,9 @@ Rectangle {
                                       : "Marquer comme non lue"
                                 onTriggered: {
                                     if (row.modelData.unread > 0)
-                                        MockBridge.markRead(row.modelData.id)
+                                        AppBridge.markRead(row.modelData.id)
                                     else
-                                        MockBridge.markUnread(row.modelData.id)
-
-                                    MockBridge.reload()
+                                        AppBridge.markUnread(row.modelData.id)
                                 }
                             }
 
@@ -193,37 +322,82 @@ Rectangle {
 
                             MenuItem {
                                 text: row.modelData.pinned ? "Désépingler" : "Épingler"
-                                onTriggered: {
-                                    MockBridge.setPinned(row.modelData.id, !row.modelData.pinned)
-                                    MockBridge.reload()
-                                }
+                                onTriggered: AppBridge.setPinned(row.modelData.id, !row.modelData.pinned)
                             }
 
                             MenuItem {
                                 text: row.modelData.archived ? "Désarchiver" : "Archiver"
-                                onTriggered: {
-                                    MockBridge.setArchived(row.modelData.id, !row.modelData.archived)
-                                    MockBridge.reload()
-                                }
+                                onTriggered: AppBridge.setArchived(row.modelData.id, !row.modelData.archived)
                             }
 
                             MenuItem {
                                 text: row.modelData.muted
                                       ? "Réactiver les notifications"
                                       : "Mettre en sourdine"
-                                onTriggered: {
-                                    MockBridge.setMuted(row.modelData.id, !row.modelData.muted)
-                                    MockBridge.reload()
-                                }
+                                onTriggered: AppBridge.setMuted(row.modelData.id, !row.modelData.muted)
                             }
 
                             MenuSeparator {}
 
                             MenuItem {
                                 text: "Actualiser"
-                                onTriggered: MockBridge.refreshConversation(row.modelData.id)
+                                onTriggered: AppBridge.refreshConversation(row.modelData.id)
+                            }
+
+                            MenuSeparator {}
+
+                            MenuItem {
+                                visible: row.modelData.type !== "direct"
+                                height: visible ? implicitHeight : 0
+                                enabled: row.modelData.role !== "owner"
+                                text: row.modelData.role === "owner"
+                                      ? "Quitter (transférer d'abord la propriété)"
+                                      : (row.modelData.type === "channel"
+                                         ? "Quitter le canal" : "Quitter le groupe")
+                                onTriggered: home.askConfirmation(
+                                    row.modelData.id, "leave",
+                                    "Voulez-vous quitter « " + row.modelData.title + " » ?")
+                            }
+
+                            MenuItem {
+                                visible: row.modelData.type === "direct"
+                                height: visible ? implicitHeight : 0
+                                text: "Retirer de ma liste"
+                                onTriggered: home.askConfirmation(
+                                    row.modelData.id, "remove",
+                                    "Retirer « " + row.modelData.title + " » de votre liste ?")
+                            }
+
+                            MenuItem {
+                                visible: row.modelData.type !== "direct" && row.modelData.role === "owner"
+                                height: visible ? implicitHeight : 0
+                                text: "Supprimer définitivement"
+                                onTriggered: home.askConfirmation(
+                                    row.modelData.id, "delete",
+                                    "Supprimer définitivement « " + row.modelData.title +
+                                    " » pour tous les membres ?")
                             }
                         }
+                    }
+                }
+
+                Rectangle {
+                    visible: AppBridge.lastError.length > 0
+                    Layout.fillWidth: true
+                    height: visible ? 30 : 0
+                    color: Theme.brand50
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 8
+                        Label {
+                            Layout.fillWidth: true
+                            color: Theme.negative
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                            text: AppBridge.lastError
+                        }
+                        ToolButton { text: "✕"; onClicked: AppBridge.lastError = "" }
                     }
                 }
             }
@@ -245,6 +419,7 @@ Rectangle {
                 active: home.conversation(home.selectedId) !== null
                 sourceComponent: ConversationView {
                     conversationId: home.selectedId
+                    focusMessageId: home.focusMessageId
                 }
             }
         }
@@ -269,6 +444,15 @@ Rectangle {
                 groupName.text = ""
                 groupDescription.text = ""
                 groupDialog.open()
+            }
+        }
+
+        MenuItem {
+            text: "Rejoindre avec un code"
+            onTriggered: {
+                joinCode.text = ""
+                AppBridge.lastError = ""
+                joinDialog.open()
             }
         }
 
@@ -340,6 +524,7 @@ Rectangle {
                                 Avatar {
                                     name: modelData.name || "?"
                                     size: 42
+                                    imageSource: modelData.avatar || ""
                                 }
 
                                 ColumnLayout {
@@ -441,8 +626,8 @@ Rectangle {
 
                     Label {
                         Layout.fillWidth: true
-                        visible: MockBridge.lastError.length > 0
-                        text: MockBridge.lastError
+                        visible: AppBridge.lastError.length > 0
+                        text: AppBridge.lastError
                         color: "red"
                         wrapMode: Text.WordWrap
                     }
@@ -480,7 +665,7 @@ Rectangle {
                     highlighted: true
                     enabled: groupName.text.trim().length > 0
                     onClicked: {
-                        var id = MockBridge.createGroup(
+                        var id = AppBridge.createGroup(
                             groupName.text.trim(),
                             groupDescription.text.trim(),
                             home.groupSelectedIds
@@ -489,7 +674,7 @@ Rectangle {
                         if (id > 0) {
                             home.selectedId = id
                             groupDialog.close()
-                            MockBridge.lastError = ""
+                            AppBridge.lastError = ""
                         }
                     }
                 }
@@ -546,9 +731,9 @@ Rectangle {
                 clip: true
                 spacing: 2
 
-                model: MockBridge.users(searchContact.text).filter(
+                model: AppBridge.users(searchContact.text).filter(
                     function(user) {
-                        return user.id !== MockBridge.me
+                        return user.id !== AppBridge.me
                     }
                 )
 
@@ -568,6 +753,7 @@ Rectangle {
                         Avatar {
                             name: modelData.name || "?"
                             size: 42
+                            imageSource: modelData.avatar || ""
                         }
 
                         ColumnLayout {
@@ -621,8 +807,8 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
-                visible: MockBridge.lastError.length > 0
-                text: MockBridge.lastError
+                visible: AppBridge.lastError.length > 0
+                text: AppBridge.lastError
                 color: Theme.negative
                 wrapMode: Text.WordWrap
             }
@@ -645,17 +831,108 @@ Rectangle {
                     enabled: newDialog.selectedContactId > 0
 
                     onClicked: {
-                        var id = MockBridge.createConversation(
-                            newDialog.selectedContactName
+                        var id = AppBridge.createDirectConversation(
+                            newDialog.selectedContactId
                         )
 
                         if (id > 0) {
                             home.selectedId = id
-                            MockBridge.lastError = ""
+                            AppBridge.lastError = ""
                             newDialog.close()
                         }
                     }
                 }
             }
         }
-    }}
+    }
+
+    Dialog {
+        id: joinDialog
+        objectName: "joinGroupDialog"
+        title: "Rejoindre un groupe"
+        modal: true
+        anchors.centerIn: parent
+        width: 420
+        standardButtons: Dialog.NoButton
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Label {
+                text: "Saisissez le code d'invitation partagé par un administrateur."
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            TextField {
+                id: joinCode
+                Layout.fillWidth: true
+                placeholderText: "Code d'invitation"
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: AppBridge.lastError.length > 0
+                text: AppBridge.lastError
+                color: Theme.negative
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Button { text: "Annuler"; onClicked: joinDialog.close() }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Rejoindre"
+                    highlighted: true
+                    enabled: joinCode.text.trim().length > 0
+                    onClicked: {
+                        var id = AppBridge.joinByInvite(joinCode.text.trim())
+                        if (id > 0) {
+                            home.selectedId = id
+                            AppBridge.lastError = ""
+                            joinDialog.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: confirmDialog
+        objectName: "conversationConfirmDialog"
+        title: "Confirmer"
+        modal: true
+        anchors.centerIn: parent
+        width: 420
+        standardButtons: Dialog.Yes | Dialog.No
+
+        property int conversationId: 0
+        property string action: ""
+        property string message: ""
+
+        contentItem: Label {
+            text: confirmDialog.message
+            wrapMode: Text.WordWrap
+            color: Theme.ink
+        }
+
+        onAccepted: {
+            var id = confirmDialog.conversationId
+            var action = confirmDialog.action
+            confirmDialog.action = ""
+            var ok = false
+            if (action === "leave")
+                ok = AppBridge.leaveConversation(id)
+            else if (action === "remove")
+                ok = AppBridge.removeConversationFromMyList(id)
+            else if (action === "delete")
+                ok = AppBridge.deleteConversation(id)
+            if (ok && home.selectedId === id && AppBridge.conversation(id) === null)
+                home.selectedId = 0
+        }
+    }
+}

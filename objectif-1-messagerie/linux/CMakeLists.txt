@@ -5,7 +5,7 @@ project(NGoma VERSION 0.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Quick QuickControls2 Sql)
+find_package(Qt6 REQUIRED COMPONENTS Core Quick QuickControls2 Sql Multimedia)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -13,8 +13,8 @@ qt_add_executable(appNGoma
     src/main.cpp
 )
 
-# Singletons QML : Theme (charte rouge) et MockBridge (mock du pont UI <-> TModeler)
-set_source_files_properties(qml/Theme.qml qml/MockBridge.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# Singletons QML : Theme (charte rouge) et AppBridge (façade entre QML et les bridges C++)
+set_source_files_properties(qml/Theme.qml qml/AppBridge.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_qml_module(appNGoma
     URI ai.tambo.foundation.ngoma
@@ -24,7 +24,7 @@ qt_add_qml_module(appNGoma
         qml/CommunitiesScreen.qml
         qml/Main.qml
         qml/Theme.qml
-        qml/MockBridge.qml
+        qml/AppBridge.qml
         qml/SplashScreen.qml
         qml/AuthScreen.qml
         qml/HomeScreen.qml
@@ -103,6 +103,7 @@ target_link_libraries(appNGoma
     PRIVATE Qt6::Quick
     PRIVATE Qt6::QuickControls2
     PRIVATE Qt6::Sql
+    PRIVATE Qt6::Multimedia
     PRIVATE TModeler
     PRIVATE TModelerQtAdapter
     PUBLIC nlohmann_json::nlohmann_json
@@ -169,6 +170,459 @@ if(BUILD_TESTING)
     add_test(
         NAME publications_security
         COMMAND publications_security_test
+    )
+
+    qt_add_executable(account_bridge_test
+        tests/accounts/AccountBridgeTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(account_bridge_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(account_bridge_test
+        PRIVATE src
+    )
+
+    target_link_libraries(account_bridge_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME accounts_reliability
+        COMMAND account_bridge_test
+    )
+
+    qt_add_executable(direct_conversation_test
+        tests/messaging/DirectConversationTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(direct_conversation_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(direct_conversation_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(direct_conversation_test
+        PRIVATE QML_APPBRIDGE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/qml/AppBridge.qml"
+    )
+
+    target_link_libraries(direct_conversation_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME direct_conversation_by_id
+        COMMAND direct_conversation_test
+    )
+
+    qt_add_executable(messaging_signals_test
+        tests/messaging/MessagingSignalsTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(messaging_signals_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(messaging_signals_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(messaging_signals_test
+        PRIVATE
+            QML_APPBRIDGE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/qml/AppBridge.qml"
+            QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
+    )
+
+    target_link_libraries(messaging_signals_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Quick
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME messaging_signals_refresh
+        COMMAND messaging_signals_test
+    )
+
+    qt_add_executable(messaging_reliability_test
+        tests/messaging/MessagingReliabilityTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(messaging_reliability_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(messaging_reliability_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(messaging_reliability_test
+        PRIVATE QML_APPBRIDGE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/qml/AppBridge.qml"
+    )
+
+    target_link_libraries(messaging_reliability_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME messaging_reliability
+        COMMAND messaging_reliability_test
+    )
+
+    qt_add_executable(messaging_atomicity_test
+        tests/messaging/MessagingAtomicityTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(messaging_atomicity_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(messaging_atomicity_test
+        PRIVATE src
+    )
+
+    target_link_libraries(messaging_atomicity_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME messaging_atomicity
+        COMMAND messaging_atomicity_test
+    )
+
+    qt_add_executable(atomicity_cross_domain_test
+        tests/core/AtomicityCrossDomainTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/core/SqliteTransaction.hpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(atomicity_cross_domain_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(atomicity_cross_domain_test
+        PRIVATE src
+    )
+
+    target_link_libraries(atomicity_cross_domain_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME atomicity_cross_domain
+        COMMAND atomicity_cross_domain_test
+    )
+
+    qt_add_executable(conversation_management_test
+        tests/messaging/ConversationManagementTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/core/SqliteTransaction.hpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(conversation_management_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(conversation_management_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(conversation_management_test
+        PRIVATE
+            QML_APPBRIDGE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/qml/AppBridge.qml"
+            QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
+    )
+
+    target_link_libraries(conversation_management_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Quick
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME conversation_management
+        COMMAND conversation_management_test
+    )
+
+    qt_add_executable(message_search_read_test
+        tests/messaging/MessageSearchAndReadTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/core/SqliteTransaction.hpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(message_search_read_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(message_search_read_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(message_search_read_test
+        PRIVATE
+            QML_APPBRIDGE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/qml/AppBridge.qml"
+            QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
+    )
+
+    target_link_libraries(message_search_read_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Quick
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME message_search_read
+        COMMAND message_search_read_test
+    )
+
+    qt_add_executable(attachment_messaging_test
+        tests/messaging/AttachmentMessagingTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/core/SqliteTransaction.hpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(attachment_messaging_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(attachment_messaging_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(attachment_messaging_test
+        PRIVATE
+            QML_APPBRIDGE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/qml/AppBridge.qml"
+            QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
+    )
+
+    target_link_libraries(attachment_messaging_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Quick
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME attachment_messaging
+        COMMAND attachment_messaging_test
+    )
+
+    qt_add_executable(media_lifecycle_test
+        tests/media/MediaLifecycleTest.cpp
+
+        src/models.h
+        src/models.cpp
+        src/core/SqliteTransaction.hpp
+        src/media/MediaStorage.hpp
+        src/media/MediaStorage.cpp
+        src/accounts/AccountBridge.hpp
+        src/accounts/AccountBridge.cpp
+        src/MessagingBridge.hpp
+        src/MessagingBridge.cpp
+        src/publications/publications_models.hpp
+        src/publications/publications_models.cpp
+        src/publications/PublicationsBridge.hpp
+        src/publications/PublicationsBridge.cpp
+    )
+
+    target_sources(media_lifecycle_test PRIVATE
+        $<TARGET_OBJECTS:ngoma_tmodeler_tmsdeep_patch>
+    )
+
+    target_include_directories(media_lifecycle_test
+        PRIVATE src
+    )
+
+    target_compile_definitions(media_lifecycle_test
+        PRIVATE
+            QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml"
+    )
+
+    target_link_libraries(media_lifecycle_test
+        PRIVATE
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Qml
+            Qt6::Sql
+            TModeler
+            TModelerQtAdapter
+            nlohmann_json::nlohmann_json
+    )
+
+    add_test(
+        NAME media_lifecycle
+        COMMAND media_lifecycle_test
     )
 
 endif()

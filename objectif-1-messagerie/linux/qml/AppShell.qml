@@ -9,13 +9,11 @@ Rectangle {
     signal logout()
 
     property int tabIndex: 0
-    property string chatWith: ""
+    property int chatWith: 0
 
     readonly property var tabs: [
         { label: "Messages", icon: "💬" },
         { label: "Publications", icon: "▶" },
-        { label: "Communautés", icon: "👥" },
-        { label: "Appels", icon: "📞" }
     ]
 
     RowLayout {
@@ -149,19 +147,15 @@ Rectangle {
 
             HomeScreen {
                 openChatWith: shell.chatWith
-                onChatOpened: shell.chatWith = ""
+                onChatOpened: shell.chatWith = 0
                 onLogout: shell.logout()
             }
 
             VideosScreen {}
 
-            CommunitiesScreen {}
-
-            CallsScreen {}
-
             PeopleScreen {
-                onWrite: function(name) {
-                    shell.chatWith = name
+                onWrite: function(userId) {
+                    shell.chatWith = userId
                     shell.tabIndex = 0
                 }
             }
@@ -179,12 +173,12 @@ Rectangle {
 
         MenuItem {
             text: "Personnes"
-            onTriggered: shell.tabIndex = 4
+            onTriggered: shell.tabIndex = 2
         }
 
         MenuItem {
             text: "Mon profil"
-            onTriggered: shell.tabIndex = 5
+            onTriggered: shell.tabIndex = 3
         }
 
         MenuSeparator {}
